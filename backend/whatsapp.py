@@ -56,9 +56,11 @@ def send_twilio_whatsapp(to_phone: str, body: str) -> tuple[str, Optional[str]]:
         return ("twilio_exception", str(exc)[:200])
 
 
-def _district_from_pin(pin: str) -> str:
+def _district_from_pin(pin: str) -> Optional[str]:
     digits = re.sub(r"\D", "", pin)
-    return PIN_TO_DISTRICT.get(digits[:3], "Barabanki")
+    if len(digits) == 6 and digits[:3] in PIN_TO_DISTRICT:
+        return PIN_TO_DISTRICT[digits[:3]]
+    return None
 
 
 def _link_retailer_clusters(cur, retailer_id: int, district: str, categories: list[str] | None) -> None:
@@ -241,7 +243,11 @@ def handle_inbound_whatsapp(
                 elif text in ("1", "2") or "hindi" in text.lower() or "english" in text.lower():
                     lang = "en" if (text == "2" or "english" in text.lower()) else "hi"
                     cur.execute("UPDATE retailer SET language = %s WHERE id = %s", (lang, ret_id))
-                    reply = "Please send your shop name." if lang == "en" else "Apni dukaan ka naam bhejein."
+                    reply = (
+                        "Please send your shop name (or your own name if you are a farmer)."
+                        if lang == "en"
+                        else "Apni dukaan ka naam bhejein (ya kisan hain toh apna naam likhein)."
+                    )
                     new_state = "ONBOARD_SHOP"
                 else:
                     reply = "Gramik mein swagat hai! Language chunein:\n1. Hindi\n2. English"
@@ -250,18 +256,30 @@ def handle_inbound_whatsapp(
             elif state == "ONBOARD_SHOP":
                 shop_name = text[:80]
                 cur.execute("UPDATE retailer SET shop_name = %s, owner_name = %s WHERE id = %s", (shop_name, shop_name, ret_id))
-                reply = "Please send your 6-digit Pin code." if lang == "en" else "Pin code bhejein."
+                reply = (
+                    "Please send your 6-digit UP Pin code (e.g. 225001 Barabanki, 226001 Lucknow, 261001 Sitapur, 241001 Hardoi)."
+                    if lang == "en"
+                    else "Apna 6-digit UP Pin code bhejein (jaise 225001 Barabanki, 226001 Lucknow, 261001 Sitapur, 241001 Hardoi)."
+                )
                 new_state = "ONBOARD_PIN"
 
             elif state == "ONBOARD_PIN":
-                pin = re.sub(r"\D", "", text)[:6] or "225001"
-                district = _district_from_pin(pin)
-                cur.execute("UPDATE retailer SET pin_code = %s, district = %s WHERE id = %s", (pin, district, ret_id))
-                reply = (
-                    f"Location set: {district}.\nAap kaunse products rakhte hain?\n"
-                    "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure\n5. Sabhi products"
-                )
-                new_state = "ONBOARD_CATS"
+                dist_choices = {"1": "Barabanki", "2": "Lucknow", "3": "Sitapur", "4": "Hardoi"}
+                district = dist_choices.get(text.strip()) or _district_from_pin(text)
+                if not district:
+                    reply = (
+                        "Yeh pin code hamare UP service districts mein nahi mila. Sahi 6-digit pin bhejein ya district chunein:\n"
+                        "1. Barabanki  2. Lucknow  3. Sitapur  4. Hardoi"
+                    )
+                    new_state = "ONBOARD_PIN"
+                else:
+                    pin = re.sub(r"\D", "", text)[:6] or "000000"
+                    cur.execute("UPDATE retailer SET pin_code = %s, district = %s WHERE id = %s", (pin, district, ret_id))
+                    reply = (
+                        f"Location set: {district}.\nAap kis tarah ke products kharidna chahte hain? (rate & alert ke liye)\n"
+                        "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure\n5. Sabhi products"
+                    )
+                    new_state = "ONBOARD_CATS"
 
             elif state == "ONBOARD_CATS":
                 cat_map = {

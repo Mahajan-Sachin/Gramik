@@ -226,16 +226,31 @@ export default function GramikConsole() {
 
   async function handleSimSend(e: React.FormEvent) {
     e.preventDefault();
-    if (!simInput.trim()) return;
+    const msg = simInput.trim();
+    if (!msg) return;
+    setSimInput("");
     setSimSending(true);
+    const nowIso = new Date().toISOString();
+    setChats((prev) => {
+      const idx = prev.findIndex((c) => c.phone === simPhone);
+      const userMsg: ChatMsg = { id: Date.now(), direction: "inbound", body: msg, state: "IDLE", timestamp: nowIso };
+      if (idx === -1) {
+        return [{ id: -1, phone: simPhone, shop_name: null, district: "UP", state: "ONBOARD_LANG", assigned_agent_id: null, agent_name: null, messages: [userMsg], clusters: [] }, ...prev];
+      }
+      return prev.map((c, i) => (i === idx ? { ...c, messages: [...c.messages, userMsg] } : c));
+    });
     try {
-      await fetch("/api/webhook/whatsapp", {
+      const res = await fetch("/api/webhook/whatsapp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ from: simPhone, body: simInput.trim() }),
+        body: JSON.stringify({ from: simPhone, body: msg }),
       });
-      setSimInput("");
-      await loadAll();
+      const data = await res.json();
+      if (data?.reply) {
+        const botMsg: ChatMsg = { id: Date.now() + 1, direction: "outbound", body: data.reply, state: data.state || "IDLE", timestamp: new Date().toISOString() };
+        setChats((prev) => prev.map((c) => (c.phone === simPhone ? { ...c, messages: [...c.messages, botMsg] } : c)));
+      }
+      loadAll();
     } finally {
       setSimSending(false);
     }
