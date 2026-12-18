@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Send,
   ShoppingBag,
+  Smartphone,
   TrendingUp,
   UserCheck,
 } from "lucide-react";
@@ -107,7 +108,10 @@ function TrendSparkline({ points }: { points: TrendPt[] }) {
 }
 
 export default function GramikConsole() {
-  const [tab, setTab] = useState<"inbox" | "clusters" | "orders">("inbox");
+  const [tab, setTab] = useState<"inbox" | "clusters" | "orders" | "whatsapp">("inbox");
+  const [simPhone, setSimPhone] = useState("+918168959421");
+  const [simInput, setSimInput] = useState("");
+  const [simSending, setSimSending] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<number | "all">("all");
   const [chats, setChats] = useState<ChatItem[]>([]);
@@ -220,6 +224,23 @@ export default function GramikConsole() {
     await loadAll();
   }
 
+  async function handleSimSend(e: React.FormEvent) {
+    e.preventDefault();
+    if (!simInput.trim()) return;
+    setSimSending(true);
+    try {
+      await fetch("/api/webhook/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from: simPhone, body: simInput.trim() }),
+      });
+      setSimInput("");
+      await loadAll();
+    } finally {
+      setSimSending(false);
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Bar */}
@@ -300,6 +321,15 @@ export default function GramikConsole() {
           >
             <ShoppingBag className="w-4 h-4" />
             Orders &amp; Alert Log ({orders.length})
+          </button>
+          <button
+            onClick={() => setTab("whatsapp")}
+            className={`py-3 text-sm font-medium border-b-2 flex items-center gap-1.5 cursor-pointer ${
+              tab === "whatsapp" ? "border-emerald-700 text-emerald-800" : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Smartphone className="w-4 h-4" />
+            Retailer WhatsApp
           </button>
         </div>
 
@@ -571,6 +601,62 @@ export default function GramikConsole() {
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {tab === "whatsapp" && (
+          <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden flex flex-col h-[calc(100vh-195px)] min-h-[520px]">
+            <div className="bg-[#075e54] text-white px-4 py-3 flex items-center justify-between">
+              <div>
+                <div className="font-semibold text-sm">Gramik AgriTrade WhatsApp</div>
+                <div className="text-[11px] text-emerald-200">Calls live /api/webhook/whatsapp</div>
+              </div>
+              <input
+                value={simPhone}
+                onChange={(e) => setSimPhone(e.target.value)}
+                className="bg-[#064e46] text-white text-xs px-2 py-1 rounded w-32 outline-none"
+                title="Retailer Phone"
+              />
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#efeae2]">
+              {(chats.find((c) => c.phone === simPhone)?.messages || []).length === 0 && (
+                <div className="text-center text-xs text-slate-500 bg-white/80 rounded p-3">
+                  Type <strong>Namaste</strong> below to start Annexure A onboarding!
+                </div>
+              )}
+              {(chats.find((c) => c.phone === simPhone)?.messages || []).map((m) => (
+                <div
+                  key={m.id}
+                  className={`max-w-[85%] rounded-lg px-3 py-2 text-xs whitespace-pre-wrap shadow-xs ${
+                    m.direction === "inbound"
+                      ? "bg-[#d9fdd3] text-slate-900 ml-auto"
+                      : "bg-white text-slate-900 mr-auto"
+                  }`}
+                >
+                  <div>{m.body}</div>
+                  <div className="text-[10px] text-slate-400 mt-1 text-right">
+                    {new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <form onSubmit={handleSimSend} className="p-2.5 bg-[#f0f2f5] flex gap-2">
+              <input
+                value={simInput}
+                onChange={(e) => setSimInput(e.target.value)}
+                placeholder="Type WhatsApp message (e.g. Namaste, DAP ka rate)..."
+                className="flex-1 bg-white border border-slate-200 rounded-full px-3.5 py-2 text-xs outline-none"
+              />
+              <button
+                type="submit"
+                disabled={simSending || !simInput.trim()}
+                className="bg-[#075e54] hover:bg-[#064e46] text-white px-4 py-2 rounded-full text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                {simSending ? "..." : "Send"}
+              </button>
+            </form>
           </div>
         )}
       </main>
