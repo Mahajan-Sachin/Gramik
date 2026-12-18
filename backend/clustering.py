@@ -3,9 +3,44 @@ from datetime import datetime, timezone
 from typing import Any
 import numpy as np
 from psycopg2.extras import execute_values
-from sklearn.cluster import DBSCAN
-from sklearn.preprocessing import StandardScaler
 from backend.db import get_conn
+
+
+def _standardize(X: np.ndarray) -> np.ndarray:
+    mean = X.mean(axis=0)
+    std = X.std(axis=0)
+    std = np.where(std == 0, 1.0, std)
+    return (X - mean) / std
+
+
+def _dbscan(X: np.ndarray, eps: float = 0.75, min_samples: int = 2) -> np.ndarray:
+    """Pure NumPy DBSCAN (Euclidean) matching scikit-learn's DBSCAN semantics."""
+    n = X.shape[0]
+    labels = np.full(n, -1, dtype=int)
+    visited = np.zeros(n, dtype=bool)
+    dists = np.linalg.norm(X[:, None, :] - X[None, :, :], axis=2)
+    cluster_id = 0
+
+    for i in range(n):
+        if visited[i]:
+            continue
+        visited[i] = True
+        neighbors = list(np.where(dists[i] <= eps)[0])
+        if len(neighbors) < min_samples:
+            continue
+        labels[i] = cluster_id
+        queue = list(neighbors)
+        while queue:
+            j = queue.pop(0)
+            if not visited[j]:
+                visited[j] = True
+                j_neighbors = list(np.where(dists[j] <= eps)[0])
+                if len(j_neighbors) >= min_samples:
+                    queue.extend(j_neighbors)
+            if labels[j] == -1:
+                labels[j] = cluster_id
+        cluster_id += 1
+    return labels
 
 
 def _build_cluster_label(category: str, members: list[dict[str, Any]], min_p: float, max_p: float) -> str:
@@ -106,8 +141,8 @@ def recompute_clusters(run_id: int) -> dict[str, Any]:
 
                 X = np.array(feats, dtype=float)
                 if len(X) >= 2:
-                    X_scaled = StandardScaler().fit_transform(X)
-                    labels = DBSCAN(eps=0.75, min_samples=2).fit_predict(X_scaled)
+                    X_scaled = _standardize(X)
+                    labels = _dbscan(X_scaled, eps=0.75, min_samples=2)
                 else:
                     labels = np.array([0])
 
