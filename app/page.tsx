@@ -113,6 +113,7 @@ export default function GramikConsole() {
   const [simInput, setSimInput] = useState("");
   const [simSending, setSimSending] = useState(false);
   const sendLockRef = useRef(false);
+  const lastSendAtRef = useRef(0);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<number | "all">("all");
   const [chats, setChats] = useState<ChatItem[]>([]);
@@ -132,6 +133,7 @@ export default function GramikConsole() {
   const [jobBanner, setJobBanner] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
+    const startedAt = Date.now();
     try {
       const agQuery = selectedAgentId === "all" ? "" : `?agent_id=${selectedAgentId}`;
       const [hRes, iRes, cRes, chRes, oRes, aRes] = await Promise.all([
@@ -146,7 +148,7 @@ export default function GramikConsole() {
       if (iRes.ok) {
         const data = await iRes.json();
         setAgents(data.agents || []);
-        if (!sendLockRef.current) {
+        if (!sendLockRef.current && startedAt > lastSendAtRef.current) {
           setChats(data.chats || []);
         }
         if (!selectedChatId && data.chats?.length) {
@@ -165,10 +167,10 @@ export default function GramikConsole() {
   useEffect(() => {
     loadAll();
     const t = setInterval(() => {
-      if (!simSending) loadAll();
+      if (!sendLockRef.current) loadAll();
     }, 10000);
     return () => clearInterval(t);
-  }, [loadAll, simSending]);
+  }, [loadAll]);
 
   const activeChat = chats.find((c) => c.id === selectedChatId) || chats[0] || null;
 
@@ -236,6 +238,7 @@ export default function GramikConsole() {
     setSimInput("");
     setSimSending(true);
     sendLockRef.current = true;
+    lastSendAtRef.current = Date.now();
     const nowIso = new Date().toISOString();
     setChats((prev) => {
       const idx = prev.findIndex((c) => c.phone === simPhone);
@@ -257,9 +260,9 @@ export default function GramikConsole() {
         setChats((prev) => prev.map((c) => (c.phone === simPhone ? { ...c, messages: [...c.messages, botMsg] } : c)));
       }
     } finally {
+      lastSendAtRef.current = Date.now();
       sendLockRef.current = false;
       setSimSending(false);
-      loadAll();
     }
   }
 
