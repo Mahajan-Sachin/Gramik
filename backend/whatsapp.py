@@ -282,19 +282,22 @@ def handle_inbound_whatsapp(
                     new_state = "ONBOARD_CATS"
 
             elif state == "ONBOARD_CATS":
-                cat_map = {
-                    "1": ["Seeds"],
-                    "2": ["Fertilisers"],
-                    "3": ["Crop Protection"],
-                    "4": ["Nutrition"],
-                    "5": CATEGORIES,
-                }
-                chosen = cat_map.get(text.strip(), CATEGORIES)
+                t_low = text.strip().lower()
+                if t_low == "1" or "seed" in t_low or "beej" in t_low:
+                    chosen = ["Seeds"]
+                elif t_low == "2" or "fert" in t_low or "khad" in t_low or "dap" in t_low or "urea" in t_low:
+                    chosen = ["Fertilisers"]
+                elif t_low == "3" or "crop" in t_low or "prot" in t_low or "dawai" in t_low or "pest" in t_low or "spray" in t_low:
+                    chosen = ["Crop Protection"]
+                elif t_low == "4" or "nutr" in t_low or "manure" in t_low or "zinc" in t_low:
+                    chosen = ["Nutrition"]
+                else:
+                    chosen = CATEGORIES
                 ctx["categories"] = chosen
                 _link_retailer_clusters(cur, ret_id, district, chosen)
                 reply = (
-                    f"Registration complete ({district})!\n"
-                    "Ab aap product ka naam likhein (jaise 'DAP ka rate') ya menu dekhein:\n"
+                    f"Registration complete ({district} | {', '.join(chosen)})!\n"
+                    "Ab aap product ka naam likhein (jaise 'DAP ka rate') ya 'menu' bhejein:\n"
                     "1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition"
                 )
                 new_state = "IDLE"
@@ -302,8 +305,11 @@ def handle_inbound_whatsapp(
             # 2. Human Agent Handover (M6)
             elif state == "AGENT_HANDOVER":
                 if text.lower() in ("bot", "menu", "exit", "cancel"):
-                    new_state = "IDLE"
-                    reply = "Bot mode wapas chalu hai. Product ka naam likhein ya 'menu' bhejein."
+                    new_state = "SELECT_CATEGORY"
+                    reply = (
+                        "Bot mode wapas chalu hai. Category chunein ya product ka naam likhein:\n"
+                        "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure"
+                    )
                 else:
                     # Keep in AGENT_HANDOVER queue; agent sees message in Web Console
                     reply = "Aapka message agent ko bhej diya gaya hai. Wo jaldi reply karenge. (Bot par wapas aane ke liye 'menu' likhein)"
@@ -543,16 +549,26 @@ def handle_inbound_whatsapp(
                             reply = _format_rate_reply(prod, lang)
 
                 elif parsed.intent == "greeting":
+                    ctx["unknown_streak"] = 0
                     reply = (
                         f"Namaste {ret['shop_name'] or 'ji'}! ({district})\n"
-                        "Product ka naam likhein (jaise 'DAP ka rate') ya 'menu' bhejein."
+                        "Product ka naam likhein (jaise 'DAP ka rate', 'gehun 40 kg chahiye') ya 'menu' bhejein."
                     )
                 else:
-                    # Bot could not understand -> handover to cluster's agent (M6 requirement)
-                    agent = _route_to_agent(cur, ret_id, district, ctx.get("last_sku_id"))
-                    cur.execute("UPDATE retailer SET assigned_agent_id = %s WHERE id = %s", (agent["id"], ret_id))
-                    new_state = "AGENT_HANDOVER"
-                    reply = f"Aapko {agent['name']} se jod rahe hain. Wo jaldi reply karenge."
+                    streak = int(ctx.get("unknown_streak", 0)) + 1
+                    ctx["unknown_streak"] = streak
+                    if streak >= 2:
+                        ctx["unknown_streak"] = 0
+                        agent = _route_to_agent(cur, ret_id, district, ctx.get("last_sku_id"))
+                        cur.execute("UPDATE retailer SET assigned_agent_id = %s WHERE id = %s", (agent["id"], ret_id))
+                        new_state = "AGENT_HANDOVER"
+                        reply = f"Aapko {agent['name']} se jod rahe hain. Wo jaldi reply karenge."
+                    else:
+                        new_state = "SELECT_CATEGORY"
+                        reply = (
+                            "Samajh nahi aaya. Aap product ka naam likhein (e.g. 'DAP ka rate'), ya category chunein:\n"
+                            "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure"
+                        )
 
             # Persist updated state & log outbound reply
             cur.execute(

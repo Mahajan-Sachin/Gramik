@@ -2,7 +2,7 @@ import re
 from typing import Literal, Optional
 import httpx
 from groq import Groq
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 from pydantic import BaseModel, Field
 from backend.config import get_settings
@@ -43,8 +43,9 @@ Rules:
 - Map Hindi/desi terms cleanly in product_query (keep e.g. "dap", "gehun", "dhaan", "sarson", "urea", "zinc", "imida", "chloro", "vermicompost", "neem oil", etc.).
 - If user says "bag", "bori", "bottle", "packet", "pack", set unit="pack". If "kg"/"kilo", set unit="kg". If "litre"/"liter"/"L", set unit="L".
 - If user asks to talk to a human/salesperson ("agent", "insaan", "baat karni", "discount", "rate kam karo"), set intent="agent_handover".
-- If user asks what products/services Gramik sells ("menu", "aur products", "kya kya hai", "catalogue"), set intent="browse_catalog".
-- If user says "namaste", "hi", "hello", "hlo", set intent="greeting".
+- If user asks what products/services Gramik sells ("menu", "aur products", "kya kya hai", "catalogue", "products"), set intent="browse_catalog".
+- If user says "namaste", "hi", "hlo", "hello", "namaskar", set intent="greeting".
+- Classify ONLY the final user message; use prior messages only for product context. Never classify a simple greeting as unknown or agent_handover.
 """
 
 
@@ -89,6 +90,8 @@ def parse_retailer_message(text: str, history: list[dict] | None = None) -> Reta
         for h in history[-4:]:
             if h.get("direction") == "inbound":
                 messages.append(HumanMessage(content=h["body"]))
+            elif h.get("direction") == "outbound":
+                messages.append(AIMessage(content=h["body"]))
     messages.append(HumanMessage(content=text))
 
     for api_key in settings.groq_api_keys:
