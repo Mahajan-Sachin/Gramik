@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   Activity,
   Bell,
@@ -112,6 +112,7 @@ export default function GramikConsole() {
   const [simPhone, setSimPhone] = useState("+918168959421");
   const [simInput, setSimInput] = useState("");
   const [simSending, setSimSending] = useState(false);
+  const sendLockRef = useRef(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<number | "all">("all");
   const [chats, setChats] = useState<ChatItem[]>([]);
@@ -145,7 +146,9 @@ export default function GramikConsole() {
       if (iRes.ok) {
         const data = await iRes.json();
         setAgents(data.agents || []);
-        setChats(data.chats || []);
+        if (!sendLockRef.current) {
+          setChats(data.chats || []);
+        }
         if (!selectedChatId && data.chats?.length) {
           setSelectedChatId(data.chats[0].id);
         }
@@ -232,6 +235,7 @@ export default function GramikConsole() {
     if (!msg) return;
     setSimInput("");
     setSimSending(true);
+    sendLockRef.current = true;
     const nowIso = new Date().toISOString();
     setChats((prev) => {
       const idx = prev.findIndex((c) => c.phone === simPhone);
@@ -252,9 +256,10 @@ export default function GramikConsole() {
         const botMsg: ChatMsg = { id: Date.now() + 1, direction: "outbound", body: data.reply, state: data.state || "IDLE", timestamp: new Date().toISOString() };
         setChats((prev) => prev.map((c) => (c.phone === simPhone ? { ...c, messages: [...c.messages, botMsg] } : c)));
       }
-      loadAll();
     } finally {
+      sendLockRef.current = false;
       setSimSending(false);
+      loadAll();
     }
   }
 
