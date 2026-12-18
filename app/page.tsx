@@ -161,9 +161,11 @@ export default function GramikConsole() {
 
   useEffect(() => {
     loadAll();
-    const t = setInterval(loadAll, 4000);
+    const t = setInterval(() => {
+      if (!simSending) loadAll();
+    }, 10000);
     return () => clearInterval(t);
-  }, [loadAll]);
+  }, [loadAll, simSending]);
 
   const activeChat = chats.find((c) => c.id === selectedChatId) || chats[0] || null;
 

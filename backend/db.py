@@ -2,23 +2,38 @@ from contextlib import contextmanager
 from typing import Iterator
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import SimpleConnectionPool
 from backend.config import get_settings
+
+_POOL: SimpleConnectionPool | None = None
+
+
+def _get_pool() -> SimpleConnectionPool:
+    global _POOL
+    if _POOL is None:
+        settings = get_settings()
+        if not settings.database_url:
+            raise RuntimeError("DATABASE_URL is not configured")
+        _POOL = SimpleConnectionPool(1, 5, settings.database_url, cursor_factory=RealDictCursor)
+    return _POOL
 
 
 @contextmanager
 def get_conn() -> Iterator[psycopg2.extensions.connection]:
-    settings = get_settings()
-    if not settings.database_url:
-        raise RuntimeError("DATABASE_URL is not configured")
-    conn = psycopg2.connect(settings.database_url, cursor_factory=RealDictCursor)
+    pool = _get_pool()
+    conn = pool.getconn()
+    if conn.closed:
+        pool.putconn(conn, close=True)
+        conn = pool.getconn()
     try:
         yield conn
         conn.commit()
     except Exception:
-        conn.rollback()
+        if not conn.closed:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        pool.putconn(conn, close=bool(conn.closed))
 
 
 SCHEMA_SQL = """
