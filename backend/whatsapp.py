@@ -398,11 +398,26 @@ def handle_inbound_whatsapp(
                     new_state = "IDLE"
                     reply = "Order cancel kar diya gaya. Naye rate ke liye product ka naam likhein."
 
-            # 7. ONBOARDING / IDLE -> Full LangGraph Agent with PostgreSQL memory
-            if not reply and new_state in ("ONBOARDING", "IDLE"):
-                if new_state == "ONBOARDING" and (text.strip() == "2" or "english" in text.lower()):
+            # 6.5 Instant language selection during ONBOARDING ("1" Hindi / "2" English)
+            if not reply and new_state == "ONBOARDING" and not ctx.get("lang_chosen") and not ret["shop_name"] and text.strip() in ("1", "2"):
+                ctx["lang_chosen"] = True
+                if text.strip() == "2":
                     lang = "en"
                     cur.execute("UPDATE retailer SET language = 'en' WHERE id = %s", (ret_id,))
+                    reply = "English selected! Please tell me your shop name (or your own name if you are a farmer)."
+                else:
+                    lang = "hi-dev"
+                    cur.execute("UPDATE retailer SET language = 'hi-dev' WHERE id = %s", (ret_id,))
+                    reply = "नमस्ते! हिंदी चुनी गई है। कृपया अपनी दुकान का नाम बताएं (या यदि आप किसान हैं तो अपना नाम लिखें)।"
+
+            # 7. ONBOARDING / IDLE -> Full LangGraph Agent with PostgreSQL memory
+            if not reply and new_state in ("ONBOARDING", "IDLE"):
+                if new_state == "ONBOARDING" and "english" in text.lower():
+                    lang = "en"
+                    cur.execute("UPDATE retailer SET language = 'en' WHERE id = %s", (ret_id,))
+                elif new_state == "ONBOARDING" and "hindi" in text.lower():
+                    lang = "hi-dev"
+                    cur.execute("UPDATE retailer SET language = 'hi-dev' WHERE id = %s", (ret_id,))
                 cur.execute(
                     "SELECT direction, body FROM message WHERE retailer_id = %s ORDER BY timestamp DESC LIMIT 7",
                     (ret_id,),

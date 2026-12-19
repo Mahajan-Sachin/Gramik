@@ -62,40 +62,45 @@ def test_whatsapp_onboarding_order_and_handover_flow():
     r1 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "Namaste"})
     assert "1. Hindi" in r1.json()["reply"]
 
-    # 2. Language -> Shop name (natural LLM reply)
+    # 2. Language -> Shop name (natural LLM reply in Hindi)
     r2 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "1"})
-    assert "naam" in r2.json()["reply"].lower() or "name" in r2.json()["reply"].lower()
+    r2_rep = r2.json()["reply"]
+    assert "नाम" in r2_rep or "naam" in r2_rep.lower() or "name" in r2_rep.lower()
 
     # 3. Shop name -> Pin code
     r3 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "Pytest Khad Bhandar"})
-    assert "pin" in r3.json()["reply"].lower() or "district" in r3.json()["reply"].lower()
+    r3_rep = r3.json()["reply"]
+    assert "पिन" in r3_rep or "जिला" in r3_rep or "pin" in r3_rep.lower() or "district" in r3_rep.lower()
 
     # 4. Pin code (225001 = Barabanki) -> Category selection
     r4 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "225001"})
-    r4_low = r4.json()["reply"].lower()
-    assert "barabanki" in r4_low or "seeds" in r4_low or "categor" in r4_low
+    r4_rep = r4.json()["reply"]
+    r4_low = r4_rep.lower()
+    assert any(k in r4_low for k in ("barabanki", "seeds", "categor")) or any(k in r4_rep for k in ("बाराबंकी", "बीज", "श्रेण"))
 
     # 5. Category 5 (All) -> Registration complete
     r5 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "5"})
-    assert "barabanki" in r5.json()["reply"].lower() or "complete" in r5.json()["reply"].lower()
+    r5_rep = r5.json()["reply"]
+    assert "barabanki" in r5_rep.lower() or "complete" in r5_rep.lower() or any(k in r5_rep for k in ("बाराबंकी", "पंजीकरण", "रजिस्ट्रेशन", "पूरा"))
 
     # 6. Rate query -> Annexure A1 rate + numbered options
     r6 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "DAP ka rate"})
-    assert "DAP 50kg" in r6.json()["reply"]
-    assert "1. Order karein" in r6.json()["reply"] or "Rs." in r6.json()["reply"]
+    assert "DAP 50kg" in r6.json()["reply"] or "DAP 50" in r6.json()["reply"]
+    assert "1. Order karein" in r6.json()["reply"] or "Rs." in r6.json()["reply"] or "₹" in r6.json()["reply"]
 
     # 7. Order -> qty -> confirm -> #GRM- order ID
     r7 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "1"})
-    assert "kitne" in r7.json()["reply"].lower()
+    r7_rep = r7.json()["reply"]
+    assert "kitne" in r7_rep.lower() or "कितने" in r7_rep or "मात्रा" in r7_rep
     r8 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "10"})
-    assert "1. Confirm" in r8.json()["reply"]
+    assert "1. Confirm" in r8.json()["reply"] or "1. पुष्टि" in r8.json()["reply"]
     r9 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "1"})
-    assert "Order #GRM-" in r9.json()["reply"]
+    assert "#GRM-" in r9.json()["reply"]
 
     # 8. Agent handover -> routed to cluster agent
     r10 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "agent se baat karni hai"})
     assert r10.json()["state"] == "AGENT_HANDOVER"
-    assert "jod rahe hain" in r10.json()["reply"]
+    assert "jod rahe hain" in r10.json()["reply"] or "जोड़" in r10.json()["reply"] or "संपर्क" in r10.json()["reply"]
 
 
 def test_multilingual_punjabi_and_memory():
@@ -104,4 +109,4 @@ def test_multilingual_punjabi_and_memory():
     client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "hinglish chalegi?"})
     client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "ਮੇਰਾ ਨਾਮ ਸਚਿਨ ਹੈ।"})
     r = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "what name i told you?"})
-    assert "sachin" in r.json()["reply"].lower() or "ਸਚਿਨ" in r.json()["reply"]
+    assert "sachin" in r.json()["reply"].lower() or "ਸਚਿਨ" in r.json()["reply"] or "सचिन" in r.json()["reply"]

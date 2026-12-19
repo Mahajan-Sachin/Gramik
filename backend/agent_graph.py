@@ -67,7 +67,12 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any], include_o
         with get_conn() as conn:
             with conn.cursor() as cur:
                 if language:
-                    norm_lang = "en" if language.strip().lower().startswith("en") else language.strip()[:16]
+                    l_low = language.strip().lower()
+                    norm_lang = (
+                        "en" if l_low.startswith("en")
+                        else "hi-dev" if l_low in ("hi-dev", "hindi", "हिंदी")
+                        else language.strip()[:16]
+                    )
                     cur.execute("UPDATE retailer SET language = %s WHERE id = %s", (norm_lang, retailer_id))
                 if shop_name:
                     cur.execute("UPDATE retailer SET shop_name = %s, owner_name = %s WHERE id = %s", (shop_name[:80], shop_name[:80], retailer_id))
@@ -372,28 +377,54 @@ def run_langgraph_agent(
     tool_node = ToolNode(tools)
 
     is_en = (language or "").strip().lower().startswith("en")
+    is_hi = (language or "").strip().lower() == "hi-dev"
     onboard_note = ""
     if onboarding_pending:
-        all_cat = "5. All products" if is_en else "5. Sabhi products"
+        all_cat = "5. All products" if is_en else ("5. सभी उत्पाद" if is_hi else "5. Sabhi products")
         onboard_note = f"""
 ONBOARDING MODE (profile incomplete):
-- Saved so far: language={language or 'en'}, shop_name={shop_name or 'MISSING'}, district={district or 'MISSING'}. NEVER re-ask for anything already saved (especially NEVER re-ask for language!).
-- Answer any user question naturally using conversation memory (e.g. if they ask "what name did I tell you?"), AND gently ask for the next MISSING detail via `save_retailer_profile`:
+- Saved so far: language={language or 'hinglish'}, shop_name={shop_name or 'MISSING'}, district={district or 'MISSING'}. NEVER re-ask for anything already saved (especially NEVER re-ask for language!), and NEVER show the main product menu until onboarding is complete.
+- Answer any user question naturally using conversation memory (e.g. if they ask "what name did I tell you?"), AND immediately ask for the next MISSING detail via `save_retailer_profile`:
   1. Shop name (or personal name if they are a farmer)
   2. 6-digit UP Pin code (or district: Barabanki, Lucknow, Sitapur, Hardoi). IMPORTANT: When user sends a 6-digit pin code (e.g. '225001'), ALWAYS call `save_retailer_profile(pin_code='225001')` immediately — it resolves the district automatically! Never ask for district again if pin_code resolved it.
   3. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  {all_cat}`). If user picks `5`, pass `categories_csv='Seeds,Fertilisers,Crop Protection,Nutrition'` to `save_retailer_profile`.
-- Once all are saved and `save_retailer_profile` returns "Onboarding complete!", tell them `Registration complete (<district>)!` and invite them to check rates or browse categories.
+- Once all are saved and `save_retailer_profile` returns "Onboarding complete!", confirm registration is complete in {district or 'their district'} and invite them to check rates or browse categories.
 """
 
     lang_hint = (
         "STRICTLY PURE ENGLISH ONLY! Ignore Hinglish in earlier history. Never use Hindi/Hinglish words like 'apna', 'batayein', 'karein', 'batao', 'bhejein', 'ke liye', 'hai'"
         if is_en
-        else "the user's own language (use clean Roman Hinglish by default if user wrote in Hinglish/numbers, or match Punjabi/Haryanvi/Bhojpuri/Devanagari if user wrote in that script)"
+        else (
+            "STRICTLY HINDI IN DEVANAGARI SCRIPT (हिंदी देवनागरी लिपि में लिखें, Roman Hinglish नहीं — जैसे 'अपनी दुकान का नाम बताएं', 'कितने बैग या किलो चाहिए?'). Only switch script if user writes in Punjabi/English/other script."
+            if is_hi
+            else "the user's own language (use clean Roman Hinglish by default if user wrote in Hinglish/numbers, or match Punjabi/Haryanvi/Bhojpuri/Devanagari if user wrote in that script)"
+        )
     )
-    lock_tpl = "Rate locked for 15 min.\n1. Confirm  2. Edit  3. Cancel" if is_en else "Rate 15 min ke liye locked hai.\n1. Confirm  2. Edit  3. Cancel"
-    order_tpl = "Order #GRM-xxxx placed. Reply 'status' to track." if is_en else "Order #GRM-xxxx place ho gaya. Status ke liye 'status' likhein."
-    rate_opts = "1. Place order  2. More products  3. Talk to agent" if is_en else "1. Order karein  2. Aur products  3. Agent se baat karein"
-    handover_tpl = "Connecting you to <agent_name>. They will reply shortly." if is_en else "Aapko <agent_name> se jod rahe hain. Wo jaldi reply karenge."
+    lock_tpl = (
+        "Rate locked for 15 min.\n1. Confirm  2. Edit  3. Cancel"
+        if is_en
+        else ("दर 15 मिनट के लिए लॉक है।\n1. Confirm  2. Edit  3. Cancel" if is_hi else "Rate 15 min ke liye locked hai.\n1. Confirm  2. Edit  3. Cancel")
+    )
+    order_tpl = (
+        "Order #GRM-xxxx placed. Reply 'status' to track."
+        if is_en
+        else ("ऑर्डर #GRM-xxxx हो गया। स्थिति के लिए 'status' लिखें।" if is_hi else "Order #GRM-xxxx place ho gaya. Status ke liye 'status' likhein.")
+    )
+    rate_opts = (
+        "1. Place order  2. More products  3. Talk to agent"
+        if is_en
+        else ("1. ऑर्डर करें  2. और उत्पाद  3. एजेंट से बात करें" if is_hi else "1. Order karein  2. Aur products  3. Agent se baat karein")
+    )
+    handover_tpl = (
+        "Connecting you to <agent_name>. They will reply shortly."
+        if is_en
+        else ("आपको <agent_name> से जोड़ रहे हैं। वे जल्दी उत्तर देंगे।" if is_hi else "Aapko <agent_name> se jod rahe hain. Wo jaldi reply karenge.")
+    )
+    qty_ask = (
+        "How many bags or kg would you like?"
+        if is_en
+        else ("कितने बैग या किलो चाहिए?" if is_hi else "Kitne bag ya kg chahiye?")
+    )
 
     sys_prompt = f"""Gramik B2B Agri-Input WhatsApp bot for {shop_name or 'customer'} in {district or 'UP'}. Reply in {lang_hint}. Use message history for memory (name, categories, cart).
 {onboard_note}
@@ -404,7 +435,7 @@ Rules:
 - Treat "bag", "bori", "packet", "pack", "bottle" interchangeably as packs; never nitpick unit wording (e.g. "10 bags" of a 4kg seed pack = 10 packs).
 - Use manage_cart_and_order for single/multi-item cart. NEVER assume qty=1 or auto-confirm in same turn as add; ask qty first, then show cart + `{lock_tpl}`. On confirm, include `{order_tpl}`.
 - On single product rate, end with: `{rate_opts}`.
-- If user replies `1` right after you showed a single product rate, do NOT repeat the rate: ask for quantity (`{"How many bags or kg would you like?" if is_en else "Kitne bag ya kg chahiye?"}`).
+- If user replies `1` right after you showed a single product rate, do NOT repeat the rate: ask for quantity (`{qty_ask}`). If user replies `1` right after you showed the cart (`1. Confirm` / `1. पुष्टि`), ALWAYS call `manage_cart_and_order(action='confirm')` immediately.
 - On agent/order questions (e.g. "which agent?", "my orders"), call get_my_orders_and_agents. If user asks for agent help/talk/call (e.g. "agent help chahiye"), call handover_to_human_agent IMMEDIATELY without asking them to pick an agent, then say `{handover_tpl}`."""
 
     lc_messages: list[BaseMessage] = [SystemMessage(content=sys_prompt)]
@@ -475,6 +506,14 @@ Rules:
                             HumanMessage(content=reply),
                         ])
                         tr_text = re.sub(r"<think>.*?</think>", "", (tr.content or ""), flags=re.DOTALL).strip()
+                        if tr_text:
+                            reply = tr_text
+                    if is_hi and not re.search(r"[\u0900-\u097F]", reply):
+                        tr = base_llm.invoke([
+                            SystemMessage(content="Translate this WhatsApp message into simple, natural Hindi in Devanagari script ONLY. Keep numbers, prices, product names, and #GRM- IDs exact."),
+                            HumanMessage(content=reply),
+                        ])
+                        tr_text = re.sub(r"<think>.*?</think>", "", (tr.content or ""), flags=re.DOTALL).strip().replace("**", "")
                         if tr_text:
                             reply = tr_text
                     return (reply, bool(ctx.pop("handover_triggered", False)))
