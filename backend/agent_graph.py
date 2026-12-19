@@ -419,7 +419,7 @@ STRICT WHATSAPP STYLE (Annexure A):
                         "shop_name": shop_name,
                         "handover_triggered": False,
                     },
-                    config={"recursion_limit": 8},
+                    config={"recursion_limit": 16},
                 )
                 final_msg = result["messages"][-1]
                 reply = (final_msg.content or "").strip()
