@@ -97,7 +97,7 @@ def parse_retailer_message(text: str, history: list[dict] | None = None) -> Reta
     for api_key in settings.groq_api_keys:
         for model_name in (settings.nlu_model, settings.nlu_fast_model):
             try:
-                llm = ChatGroq(api_key=api_key, model=model_name, temperature=0)
+                llm = ChatGroq(api_key=api_key, model=model_name, temperature=0, timeout=10, max_retries=0)
                 structured = llm.with_structured_output(RetailerNLU)
                 result = structured.invoke(messages)
                 if isinstance(result, RetailerNLU):

@@ -377,7 +377,13 @@ STRICT WHATSAPP STYLE (Annexure A):
     for api_key in settings.groq_api_keys:
         for model_name in (settings.nlu_model, settings.nlu_fast_model):
             try:
-                llm = ChatGroq(api_key=api_key, model=model_name, temperature=0.2).bind_tools(tools)
+                llm = ChatGroq(
+                    api_key=api_key,
+                    model=model_name,
+                    temperature=0.2,
+                    timeout=12,
+                    max_retries=0,
+                ).bind_tools(tools)
 
                 def call_model(state: AgentState):
                     resp = llm.invoke(state["messages"])
