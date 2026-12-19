@@ -231,6 +231,22 @@ export default function GramikConsole() {
     await loadAll();
   }
 
+  async function handleSimReset() {
+    sendLockRef.current = true;
+    lastSendAtRef.current = Date.now();
+    try {
+      await fetch("/api/retailers/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: simPhone }),
+      });
+      setChats((prev) => prev.filter((c) => c.phone !== simPhone));
+    } finally {
+      sendLockRef.current = false;
+      loadAll();
+    }
+  }
+
   async function handleSimSend(e: React.FormEvent) {
     e.preventDefault();
     const msg = simInput.trim();
@@ -636,12 +652,22 @@ export default function GramikConsole() {
                 <div className="font-semibold text-sm">Gramik AgriTrade WhatsApp</div>
                 <div className="text-[11px] text-emerald-200">Calls live /api/webhook/whatsapp</div>
               </div>
-              <input
-                value={simPhone}
-                onChange={(e) => setSimPhone(e.target.value)}
-                className="bg-[#064e46] text-white text-xs px-2 py-1 rounded w-32 outline-none"
-                title="Retailer Phone"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={simPhone}
+                  onChange={(e) => setSimPhone(e.target.value)}
+                  className="bg-[#064e46] text-white text-xs px-2 py-1 rounded w-28 outline-none"
+                  title="Retailer Phone"
+                />
+                <button
+                  type="button"
+                  onClick={handleSimReset}
+                  className="bg-rose-600 hover:bg-rose-500 text-white text-[11px] px-2 py-1 rounded font-medium cursor-pointer"
+                  title="Reset this chat"
+                >
+                  Reset
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#efeae2]">

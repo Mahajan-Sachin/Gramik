@@ -291,16 +291,26 @@ def handle_inbound_whatsapp(
                     chosen = ["Crop Protection"]
                 elif t_low == "4" or "nutr" in t_low or "manure" in t_low or "zinc" in t_low:
                     chosen = ["Nutrition"]
-                else:
+                elif t_low == "5" or "sab" in t_low or "all" in t_low:
                     chosen = CATEGORIES
-                ctx["categories"] = chosen
-                _link_retailer_clusters(cur, ret_id, district, chosen)
-                reply = (
-                    f"Registration complete ({district} | {', '.join(chosen)})!\n"
-                    "Ab aap product ka naam likhein (jaise 'DAP ka rate') ya 'menu' bhejein:\n"
-                    "1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition"
-                )
-                new_state = "IDLE"
+                else:
+                    chosen = None
+
+                if not chosen:
+                    reply = (
+                        "Kripya 1 se 5 me se chunein:\n"
+                        "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure\n5. Sabhi products"
+                    )
+                    new_state = "ONBOARD_CATS"
+                else:
+                    ctx["categories"] = chosen
+                    _link_retailer_clusters(cur, ret_id, district, chosen)
+                    reply = (
+                        f"Registration complete ({district} | {', '.join(chosen)})!\n"
+                        "Ab aap product ka naam likhein (jaise 'DAP ka rate') ya 'menu' bhejein:\n"
+                        "1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition"
+                    )
+                    new_state = "IDLE"
 
             # 2. Human Agent Handover (M6)
             elif state == "AGENT_HANDOVER":

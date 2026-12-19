@@ -35,6 +35,10 @@ class ResolveChatRequest(BaseModel):
     retailer_id: int
 
 
+class ResetChatRequest(BaseModel):
+    phone: str
+
+
 @app.get("/api/health")
 def health():
     init_schema()
@@ -296,6 +300,17 @@ def resolve_chat(req: ResolveChatRequest):
         with conn.cursor() as cur:
             cur.execute("UPDATE retailer SET state = 'IDLE', updated_at = NOW() WHERE id = %s", (req.retailer_id,))
     return {"status": "resolved"}
+
+
+@app.post("/api/retailers/reset")
+def reset_retailer_chat(req: ResetChatRequest):
+    p = req.phone.replace("whatsapp:", "").strip()
+    if not p.startswith("+") and p.isdigit():
+        p = "+" + p
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM retailer WHERE phone = %s", (p,))
+    return {"status": "reset", "phone": p}
 
 
 @app.get("/api/orders")
