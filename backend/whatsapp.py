@@ -401,7 +401,7 @@ def handle_inbound_whatsapp(
             # 7. ONBOARDING / IDLE -> Full LangGraph Agent with PostgreSQL memory
             if not reply and new_state in ("ONBOARDING", "IDLE"):
                 cur.execute(
-                    "SELECT direction, body FROM message WHERE retailer_id = %s ORDER BY timestamp DESC LIMIT 12",
+                    "SELECT direction, body FROM message WHERE retailer_id = %s ORDER BY timestamp DESC LIMIT 7",
                     (ret_id,),
                 )
                 hist = list(reversed([dict(r) for r in cur.fetchall()]))

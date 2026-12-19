@@ -357,31 +357,24 @@ ONBOARDING MODE (profile incomplete):
 """
 
     lang_hint = "English" if language == "en" else "the user's own language (use clean Roman Hinglish by default if user wrote in Hinglish/numbers, or match Punjabi/Haryanvi/Bhojpuri/Devanagari if user wrote in that script)"
-    sys_prompt = f"""You are Gramik's WhatsApp B2B Agri-Input Assistant for {shop_name or 'a new customer'} in {district or 'Uttar Pradesh'}.
-Reply in {lang_hint}. You have full conversation memory from the message history above — ALWAYS use it when the user refers to earlier messages (like their name, previous questions, or cart).
+    sys_prompt = f"""Gramik B2B Agri-Input WhatsApp bot for {shop_name or 'customer'} in {district or 'UP'}. Reply in {lang_hint}. Use message history for memory (name, categories, cart).
 {onboard_note}
-STRICT WHATSAPP STYLE (Annexure A):
-- Keep replies SHORT, crisp, and WhatsApp-friendly (no long essays, no markdown tables).
-- ALWAYS call `lookup_products_and_prices` before quoting ANY price or stock. NEVER invent prices.
-- Use `manage_cart_and_order` to add single OR multiple products to the cart, view cart, or confirm order.
-- NEVER assume qty=1 or place an order without an explicit quantity! If the user replies "1" to "1. Order karein" (or asks to order without giving a quantity), ALWAYS ask "Kitne bag/pack chahiye?" first.
-- NEVER call `manage_cart_and_order(action='confirm')` in the same turn as `action='add'`. First add to cart, show the cart + total + `Rate 15 min ke liye locked hai.\n1. Confirm  2. Edit  3. Cancel`, and ONLY confirm when the user replies "1" or "confirm" AFTER seeing the cart.
-- After showing a single product's rate, end with: `1. Order karein  2. Aur products  3. Agent se baat karein` (or English equivalents if language is English).
-- After `manage_cart_and_order(action='confirm')` succeeds, always include the exact order ID like `Order #GRM-xxxx place ho gaya. Status ke liye 'status' likhein.`
-- When the user asks about agents ("koi aur agent hai kya?", "agent ka naam"), call `get_my_orders_and_agents` and answer naturally!
-- Only call `handover_to_human_agent` when the user explicitly wants to talk to a human sales agent or negotiate custom bulk pricing. When you call it, reply with: `Aapko <agent_name> se jod rahe hain. Wo jaldi reply karenge.`
-- If the user has general farming/product doubts (e.g. DAP vs Urea, dosage, mixing seeds + fertilisers in one cart), answer briefly and helpfully in 1-2 lines, then show clear next options.
-"""
+Rules:
+- Keep replies short (WhatsApp style, no markdown tables).
+- ALWAYS call lookup_products_and_prices before quoting any price/stock.
+- Use manage_cart_and_order for single/multi-item cart. NEVER assume qty=1 or auto-confirm in same turn as add; ask qty first, then show cart + `Rate 15 min ke liye locked hai.\n1. Confirm  2. Edit  3. Cancel`. On confirm, include `Order #GRM-xxxx place ho gaya. Status ke liye 'status' likhein.`
+- On single product rate, end with: `1. Order karein  2. Aur products  3. Agent se baat karein`.
+- On agent/order questions, call get_my_orders_and_agents. Only call handover_to_human_agent if user asks for human agent, then say `Aapko <agent_name> se jod rahe hain. Wo jaldi reply karenge.`"""
 
     lc_messages: list[BaseMessage] = [SystemMessage(content=sys_prompt)]
-    for h in history[-10:]:
+    for h in history[-6:]:
         if h.get("direction") == "inbound":
             lc_messages.append(HumanMessage(content=h["body"]))
         elif h.get("direction") == "outbound":
             lc_messages.append(AIMessage(content=h["body"]))
     lc_messages.append(HumanMessage(content=user_text))
 
-    for api_key in settings.groq_api_keys:
+    for api_key in settings.groq_api_keys[:1]:
         for model_name in (settings.nlu_model, settings.nlu_fast_model):
             try:
                 llm = ChatGroq(
