@@ -27,17 +27,16 @@ ALL_CATS = ["Seeds", "Fertilisers", "Crop Protection", "Nutrition"]
 def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
     @tool
     def save_retailer_profile(
-        language: Optional[str] = None,
-        shop_name: Optional[str] = None,
-        pin_code: Optional[str] = None,
-        district_name: Optional[str] = None,
-        categories: Optional[list[str]] = None,
+        language: str = "",
+        shop_name: str = "",
+        pin_code: str = "",
+        district_name: str = "",
+        categories_csv: str = "",
     ) -> str:
         """
         Save or update the user's onboarding profile in PostgreSQL whenever they share their language,
-        name/shop name, pin code, UP district (Barabanki, Lucknow, Sitapur, Hardoi), or interested categories
-        (['Seeds', 'Fertilisers', 'Crop Protection', 'Nutrition']).
-        Call this as soon as the user provides any profile detail (even in Punjabi, Haryanvi, Bhojpuri, Hindi, or English).
+        name/shop name, pin code, UP district (Barabanki, Lucknow, Sitapur, Hardoi), or interested categories.
+        For categories_csv, pass comma-separated names from: Seeds, Fertilisers, Crop Protection, Nutrition (e.g. 'Seeds,Fertilisers' or 'Seeds,Fertilisers,Crop Protection,Nutrition' for all).
         """
         resolved_dist = None
         if district_name:
@@ -55,6 +54,14 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
                     "Ask user for a valid 6-digit pin (225xxx Barabanki, 226xxx Lucknow, 261xxx Sitapur, 241xxx Hardoi) or to pick one of the 4 districts."
                 )
 
+        parsed_cats = None
+        if categories_csv and categories_csv.strip():
+            low = categories_csv.lower()
+            if "all" in low or "sab" in low:
+                parsed_cats = list(ALL_CATS)
+            else:
+                parsed_cats = [c for c in ALL_CATS if c.lower() in low] or list(ALL_CATS)
+
         with get_conn() as conn:
             with conn.cursor() as cur:
                 if language:
@@ -64,9 +71,8 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
                 if resolved_dist:
                     clean_pin = "".join(ch for ch in (pin_code or "") if ch.isdigit())[:6] or None
                     cur.execute("UPDATE retailer SET district = %s, pin_code = COALESCE(%s, pin_code) WHERE id = %s", (resolved_dist, clean_pin, retailer_id))
-                if categories is not None:
-                    valid_cats = [c for c in categories if c in ALL_CATS] or ALL_CATS
-                    ctx["categories"] = valid_cats
+                if parsed_cats is not None:
+                    ctx["categories"] = parsed_cats
 
                 cur.execute("SELECT shop_name, district, language FROM retailer WHERE id = %s", (retailer_id,))
                 r = cur.fetchone()
@@ -88,7 +94,7 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
                             "INSERT INTO retailer_cluster (retailer_id, cluster_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
                             (retailer_id, row["cluster_id"]),
                         )
-                if r["shop_name"] and r["district"] and (ctx.get("categories") is not None or categories is not None):
+                if r["shop_name"] and r["district"] and (ctx.get("categories") is not None or parsed_cats is not None):
                     cur.execute("UPDATE retailer SET state = 'IDLE' WHERE id = %s", (retailer_id,))
                     return f"Onboarding complete! Profile: {r['shop_name']} | {r['district']} | Categories: {', '.join(ctx.get('categories', ALL_CATS))}."
                 missing = []
@@ -96,7 +102,7 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
                     missing.append("shop_name or farmer name")
                 if not r["district"]:
                     missing.append("6-digit UP pin code or district (Barabanki, Lucknow, Sitapur, Hardoi)")
-                if ctx.get("categories") is None and categories is None:
+                if ctx.get("categories") is None and parsed_cats is None:
                     missing.append("interested categories (1. Seeds, 2. Fertilisers, 3. Crop Protection, 4. Nutrition, 5. All)")
                 dist_msg = f"District resolved to {cur_dist}. " if cur_dist else ""
                 return f"{dist_msg}Saved partial profile. Still need: {', '.join(missing)}."
@@ -346,7 +352,7 @@ ONBOARDING MODE (profile incomplete):
   1. Language (Hindi / English / Hinglish / Punjabi / Haryanvi / Bhojpuri — adapt to whatever language the user writes in!)
   2. Shop name (or personal name if they are a farmer)
   3. 6-digit UP Pin code (or district: Barabanki, Lucknow, Sitapur, Hardoi). IMPORTANT: When user sends a 6-digit pin code (e.g. '225001'), ALWAYS call `save_retailer_profile(pin_code='225001')` immediately — it resolves the district automatically! Never ask for district again if pin_code resolved it.
-  4. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  5. Sabhi products`). If user picks `5`, pass all 4 categories `['Seeds', 'Fertilisers', 'Crop Protection', 'Nutrition']` to `save_retailer_profile`.
+  4. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  5. Sabhi products`). If user picks `5`, pass `categories_csv='Seeds,Fertilisers,Crop Protection,Nutrition'` to `save_retailer_profile`.
 - Once all 4 are saved and `save_retailer_profile` returns "Onboarding complete!", tell them `Registration complete (<district>)!` and invite them to check rates or browse categories.
 """
 
