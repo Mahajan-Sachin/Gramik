@@ -62,21 +62,22 @@ def test_whatsapp_onboarding_order_and_handover_flow():
     r1 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "Namaste"})
     assert "1. Hindi" in r1.json()["reply"]
 
-    # 2. Language -> Shop name
+    # 2. Language -> Shop name (natural LLM reply)
     r2 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "1"})
-    assert "dukaan ka naam" in r2.json()["reply"]
+    assert "naam" in r2.json()["reply"].lower() or "name" in r2.json()["reply"].lower()
 
     # 3. Shop name -> Pin code
     r3 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "Pytest Khad Bhandar"})
-    assert "Pin code" in r3.json()["reply"]
+    assert "pin" in r3.json()["reply"].lower() or "district" in r3.json()["reply"].lower()
 
     # 4. Pin code (225001 = Barabanki) -> Category selection
     r4 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "225001"})
-    assert "Barabanki" in r4.json()["reply"]
+    r4_low = r4.json()["reply"].lower()
+    assert "barabanki" in r4_low or "seeds" in r4_low or "categor" in r4_low
 
     # 5. Category 5 (All) -> Registration complete
     r5 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "5"})
-    assert "Registration complete" in r5.json()["reply"]
+    assert "barabanki" in r5.json()["reply"].lower() or "complete" in r5.json()["reply"].lower()
 
     # 6. Rate query -> Annexure A1 rate + numbered options
     r6 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "DAP ka rate"})
@@ -95,3 +96,12 @@ def test_whatsapp_onboarding_order_and_handover_flow():
     r10 = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "agent se baat karni hai"})
     assert r10.json()["state"] == "AGENT_HANDOVER"
     assert "jod rahe hain" in r10.json()["reply"]
+
+
+def test_multilingual_punjabi_and_memory():
+    test_phone = f"+919898{uuid.uuid4().int % 1000000:06d}"
+    client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "hello"})
+    client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "hinglish chalegi?"})
+    client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "ਮੇਰਾ ਨਾਮ ਸਚਿਨ ਹੈ।"})
+    r = client.post("/api/webhook/whatsapp", json={"from": test_phone, "body": "what name i told you?"})
+    assert "sachin" in r.json()["reply"].lower()

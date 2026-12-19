@@ -14,7 +14,16 @@ def _get_pool() -> SimpleConnectionPool:
         settings = get_settings()
         if not settings.database_url:
             raise RuntimeError("DATABASE_URL is not configured")
-        _POOL = SimpleConnectionPool(1, 5, settings.database_url, cursor_factory=RealDictCursor)
+        _POOL = SimpleConnectionPool(
+            1,
+            5,
+            settings.database_url,
+            cursor_factory=RealDictCursor,
+            keepalives=1,
+            keepalives_idle=20,
+            keepalives_interval=5,
+            keepalives_count=3,
+        )
     return _POOL
 
 

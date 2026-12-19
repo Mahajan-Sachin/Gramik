@@ -168,7 +168,7 @@ export default function GramikConsole() {
     loadAll();
     const t = setInterval(() => {
       if (!sendLockRef.current) loadAll();
-    }, 10000);
+    }, 30000);
     return () => clearInterval(t);
   }, [loadAll]);
 

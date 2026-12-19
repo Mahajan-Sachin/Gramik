@@ -236,83 +236,14 @@ def handle_inbound_whatsapp(
             reply = ""
             new_state = state
 
-            # 1. Onboarding state machine (Annexure A1)
-            if is_brand_new or state == "ONBOARD_LANG":
-                if is_brand_new:
-                    reply = "Gramik mein swagat hai! Language chunein:\n1. Hindi\n2. English"
-                    new_state = "ONBOARD_LANG"
-                elif text in ("1", "2") or any(w in text.lower() for w in ("hindi", "english", "hinglish")):
-                    lang = "en" if (text == "2" or "english" in text.lower()) else "hi"
-                    cur.execute("UPDATE retailer SET language = %s WHERE id = %s", (lang, ret_id))
-                    prefix = "Bilkul, Hinglish chalegi! " if "hinglish" in text.lower() else ""
-                    reply = (
-                        "Please send your shop name (or your own name if you are a farmer)."
-                        if lang == "en"
-                        else f"{prefix}Apni dukaan ka naam bhejein (ya kisan hain toh apna naam likhein)."
-                    )
-                    new_state = "ONBOARD_SHOP"
-                else:
-                    reply = "Gramik mein swagat hai! Language chunein:\n1. Hindi\n2. English"
-                    new_state = "ONBOARD_LANG"
-
-            elif state == "ONBOARD_SHOP":
-                shop_name = text[:80]
-                cur.execute("UPDATE retailer SET shop_name = %s, owner_name = %s WHERE id = %s", (shop_name, shop_name, ret_id))
+            # 1. First message greeting -> let LangGraph handle all subsequent onboarding & trading naturally
+            if is_brand_new:
                 reply = (
-                    "Please send your 6-digit UP Pin code (e.g. 225001 Barabanki, 226001 Lucknow, 261001 Sitapur, 241001 Hardoi)."
-                    if lang == "en"
-                    else "Apna 6-digit UP Pin code bhejein (jaise 225001 Barabanki, 226001 Lucknow, 261001 Sitapur, 241001 Hardoi)."
+                    "Gramik mein swagat hai! Language chunein:\n"
+                    "1. Hindi  2. English\n"
+                    "(Ya apni bhasha mein likhein: Hinglish, Punjabi, Haryanvi, Bhojpuri sab chalega!)"
                 )
-                new_state = "ONBOARD_PIN"
-
-            elif state == "ONBOARD_PIN":
-                dist_choices = {"1": "Barabanki", "2": "Lucknow", "3": "Sitapur", "4": "Hardoi"}
-                district = dist_choices.get(text.strip()) or _district_from_pin(text)
-                if not district:
-                    reply = (
-                        "Yeh pin code hamare UP service districts mein nahi mila. Sahi 6-digit pin bhejein ya district chunein:\n"
-                        "1. Barabanki  2. Lucknow  3. Sitapur  4. Hardoi"
-                    )
-                    new_state = "ONBOARD_PIN"
-                else:
-                    pin = re.sub(r"\D", "", text)[:6] or "000000"
-                    cur.execute("UPDATE retailer SET pin_code = %s, district = %s WHERE id = %s", (pin, district, ret_id))
-                    reply = (
-                        f"Location set: {district}.\nAap kis tarah ke products kharidna chahte hain? (rate & alert ke liye)\n"
-                        "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure\n5. Sabhi products"
-                    )
-                    new_state = "ONBOARD_CATS"
-
-            elif state == "ONBOARD_CATS":
-                t_low = text.strip().lower()
-                if t_low == "1" or "seed" in t_low or "beej" in t_low:
-                    chosen = ["Seeds"]
-                elif t_low == "2" or "fert" in t_low or "khad" in t_low or "dap" in t_low or "urea" in t_low:
-                    chosen = ["Fertilisers"]
-                elif t_low == "3" or "crop" in t_low or "prot" in t_low or "dawai" in t_low or "pest" in t_low or "spray" in t_low:
-                    chosen = ["Crop Protection"]
-                elif t_low == "4" or "nutr" in t_low or "manure" in t_low or "zinc" in t_low:
-                    chosen = ["Nutrition"]
-                elif t_low == "5" or "sab" in t_low or "all" in t_low:
-                    chosen = CATEGORIES
-                else:
-                    chosen = None
-
-                if not chosen:
-                    reply = (
-                        "Kripya 1 se 5 me se chunein:\n"
-                        "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure\n5. Sabhi products"
-                    )
-                    new_state = "ONBOARD_CATS"
-                else:
-                    ctx["categories"] = chosen
-                    _link_retailer_clusters(cur, ret_id, district, chosen)
-                    reply = (
-                        f"Registration complete ({district} | {', '.join(chosen)})!\n"
-                        "Ab aap product ka naam likhein (jaise 'DAP ka rate') ya 'menu' bhejein:\n"
-                        "1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition"
-                    )
-                    new_state = "IDLE"
+                new_state = "ONBOARDING"
 
             # 2. Human Agent Handover (M6)
             elif state == "AGENT_HANDOVER":
@@ -467,10 +398,10 @@ def handle_inbound_whatsapp(
                     new_state = "IDLE"
                     reply = "Order cancel kar diya gaya. Naye rate ke liye product ka naam likhein."
 
-            # 7. IDLE / Natural Language LangGraph Agent (with deterministic fallback)
-            if not reply and new_state == "IDLE":
+            # 7. ONBOARDING / IDLE -> Full LangGraph Agent with PostgreSQL memory
+            if not reply and new_state in ("ONBOARDING", "IDLE"):
                 cur.execute(
-                    "SELECT direction, body FROM message WHERE retailer_id = %s ORDER BY timestamp DESC LIMIT 10",
+                    "SELECT direction, body FROM message WHERE retailer_id = %s ORDER BY timestamp DESC LIMIT 12",
                     (ret_id,),
                 )
                 hist = list(reversed([dict(r) for r in cur.fetchall()]))
@@ -478,17 +409,23 @@ def handle_inbound_whatsapp(
                 # First try full LangGraph Tool-Calling Agent with Postgres memory
                 lg_reply, lg_handover = run_langgraph_agent(
                     retailer_id=ret_id,
-                    district=district,
+                    district=ret["district"] or "",
                     language=lang,
-                    shop_name=ret["shop_name"] or "Retailer",
+                    shop_name=ret["shop_name"] or "",
                     history=hist[:-1],  # exclude current inbound message (passed as user_text)
                     user_text=text,
                     ctx=ctx,
+                    onboarding_pending=(new_state == "ONBOARDING"),
                 )
                 if lg_reply:
                     reply = lg_reply
-                    if lg_handover:
+                    # Re-read state in case save_retailer_profile or handover updated it in DB
+                    cur.execute("SELECT state FROM retailer WHERE id = %s", (ret_id,))
+                    db_state = cur.fetchone()["state"]
+                    if lg_handover or db_state == "AGENT_HANDOVER":
                         new_state = "AGENT_HANDOVER"
+                    elif db_state == "IDLE":
+                        new_state = "IDLE"
                 else:
                     parsed = parse_retailer_message(text, hist)
 

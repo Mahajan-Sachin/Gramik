@@ -20,7 +20,86 @@ class AgentState(TypedDict):
     handover_triggered: bool
 
 
+PIN_TO_DISTRICT = {"225": "Barabanki", "226": "Lucknow", "261": "Sitapur", "241": "Hardoi"}
+ALL_CATS = ["Seeds", "Fertilisers", "Crop Protection", "Nutrition"]
+
+
 def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
+    @tool
+    def save_retailer_profile(
+        language: Optional[str] = None,
+        shop_name: Optional[str] = None,
+        pin_code: Optional[str] = None,
+        district_name: Optional[str] = None,
+        categories: Optional[list[str]] = None,
+    ) -> str:
+        """
+        Save or update the user's onboarding profile in PostgreSQL whenever they share their language,
+        name/shop name, pin code, UP district (Barabanki, Lucknow, Sitapur, Hardoi), or interested categories
+        (['Seeds', 'Fertilisers', 'Crop Protection', 'Nutrition']).
+        Call this as soon as the user provides any profile detail (even in Punjabi, Haryanvi, Bhojpuri, Hindi, or English).
+        """
+        resolved_dist = None
+        if district_name:
+            for d in ("Barabanki", "Lucknow", "Sitapur", "Hardoi"):
+                if d.lower() in district_name.lower():
+                    resolved_dist = d
+                    break
+        if not resolved_dist and pin_code:
+            digits = "".join(ch for ch in pin_code if ch.isdigit())
+            if len(digits) == 6 and digits[:3] in PIN_TO_DISTRICT:
+                resolved_dist = PIN_TO_DISTRICT[digits[:3]]
+            elif digits:
+                return (
+                    f"Pin code '{pin_code}' is not in our 4 UP service districts. "
+                    "Ask user for a valid 6-digit pin (225xxx Barabanki, 226xxx Lucknow, 261xxx Sitapur, 241xxx Hardoi) or to pick one of the 4 districts."
+                )
+
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                if language:
+                    cur.execute("UPDATE retailer SET language = %s WHERE id = %s", (language[:16], retailer_id))
+                if shop_name:
+                    cur.execute("UPDATE retailer SET shop_name = %s, owner_name = %s WHERE id = %s", (shop_name[:80], shop_name[:80], retailer_id))
+                if resolved_dist:
+                    clean_pin = "".join(ch for ch in (pin_code or "") if ch.isdigit())[:6] or None
+                    cur.execute("UPDATE retailer SET district = %s, pin_code = COALESCE(%s, pin_code) WHERE id = %s", (resolved_dist, clean_pin, retailer_id))
+                if categories is not None:
+                    valid_cats = [c for c in categories if c in ALL_CATS] or ALL_CATS
+                    ctx["categories"] = valid_cats
+
+                cur.execute("SELECT shop_name, district, language FROM retailer WHERE id = %s", (retailer_id,))
+                r = cur.fetchone()
+                cur_dist = r["district"]
+                if cur_dist:
+                    cats = ctx.get("categories") or ALL_CATS
+                    cur.execute("DELETE FROM retailer_cluster WHERE retailer_id = %s", (retailer_id,))
+                    cur.execute(
+                        """
+                        SELECT DISTINCT cm.cluster_id FROM cluster_member cm
+                        JOIN location l ON l.id = cm.location_id
+                        JOIN product p ON p.id = cm.sku_id
+                        WHERE l.district = %s AND p.category = ANY(%s)
+                        """,
+                        (cur_dist, cats),
+                    )
+                    for row in cur.fetchall():
+                        cur.execute(
+                            "INSERT INTO retailer_cluster (retailer_id, cluster_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                            (retailer_id, row["cluster_id"]),
+                        )
+                if r["shop_name"] and r["district"] and (ctx.get("categories") is not None or categories is not None):
+                    cur.execute("UPDATE retailer SET state = 'IDLE' WHERE id = %s", (retailer_id,))
+                    return f"Onboarding complete! Profile: {r['shop_name']} | {r['district']} | Categories: {', '.join(ctx.get('categories', ALL_CATS))}."
+                missing = []
+                if not r["shop_name"]:
+                    missing.append("shop_name or farmer name")
+                if not r["district"]:
+                    missing.append("6-digit UP pin code or district (Barabanki, Lucknow, Sitapur, Hardoi)")
+                if ctx.get("categories") is None and categories is None:
+                    missing.append("interested categories (1. Seeds, 2. Fertilisers, 3. Crop Protection, 4. Nutrition, 5. All)")
+                return f"Saved partial profile. Still need: {', '.join(missing)}."
+
     @tool
     def lookup_products_and_prices(query: str = "", category: str = "") -> str:
         """
@@ -234,7 +313,7 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
         ctx["handover_triggered"] = True
         return f"Handed over to human agent {ag['name']} (reason: {reason})."
 
-    return [lookup_products_and_prices, manage_cart_and_order, get_my_orders_and_agents, handover_to_human_agent]
+    return [save_retailer_profile, lookup_products_and_prices, manage_cart_and_order, get_my_orders_and_agents, handover_to_human_agent]
 
 
 def run_langgraph_agent(
@@ -245,6 +324,7 @@ def run_langgraph_agent(
     history: list[dict[str, Any]],
     user_text: str,
     ctx: dict[str, Any],
+    onboarding_pending: bool = False,
 ) -> tuple[str, bool]:
     """
     Run a LangGraph Tool-Calling ReAct agent with PostgreSQL conversation memory.
@@ -257,10 +337,22 @@ def run_langgraph_agent(
     tools = _build_tools(retailer_id, district, ctx)
     tool_node = ToolNode(tools)
 
-    lang_hint = "English" if language == "en" else "Hindi/Hinglish (simple Roman Hindi)"
-    sys_prompt = f"""You are Gramik's WhatsApp B2B Agri-Input Assistant for {shop_name} in {district}, Uttar Pradesh.
-Reply in {lang_hint}.
+    onboard_note = ""
+    if onboarding_pending:
+        onboard_note = """
+ONBOARDING MODE (profile incomplete):
+- Answer any user question naturally using conversation memory (e.g. if they ask "what name did I tell you?"), AND gently ask for the next missing onboarding detail via `save_retailer_profile`:
+  1. Language (Hindi / English / Hinglish / Punjabi / Haryanvi / Bhojpuri — adapt to whatever language the user writes in!)
+  2. Shop name (or personal name if they are a farmer)
+  3. 6-digit UP Pin code (or district: Barabanki, Lucknow, Sitapur, Hardoi)
+  4. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  5. Sabhi products`). If user picks `5`, pass all 4 categories `['Seeds', 'Fertilisers', 'Crop Protection', 'Nutrition']` to `save_retailer_profile`.
+- Once all 4 are saved and `save_retailer_profile` returns "Onboarding complete!", tell them `Registration complete (<district>)!` and invite them to check rates or browse categories.
+"""
 
+    lang_hint = "English" if language == "en" else "the user's own language (use clean Roman Hinglish by default if user wrote in Hinglish/numbers, or match Punjabi/Haryanvi/Bhojpuri/Devanagari if user wrote in that script)"
+    sys_prompt = f"""You are Gramik's WhatsApp B2B Agri-Input Assistant for {shop_name or 'a new customer'} in {district or 'Uttar Pradesh'}.
+Reply in {lang_hint}. You have full conversation memory from the message history above — ALWAYS use it when the user refers to earlier messages (like their name, previous questions, or cart).
+{onboard_note}
 STRICT WHATSAPP STYLE (Annexure A):
 - Keep replies SHORT, crisp, and WhatsApp-friendly (no long essays, no markdown tables).
 - ALWAYS call `lookup_products_and_prices` before quoting ANY price or stock. NEVER invent prices.
