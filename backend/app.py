@@ -107,7 +107,14 @@ async def whatsapp_voice_webhook(
 ):
     """Browser voice-note endpoint: transcribes audio via Groq Whisper and runs the WhatsApp agent."""
     audio_bytes = await audio.read()
-    transcript = transcribe_audio_bytes(audio_bytes, audio.filename or "voice.webm")
+    stt_lang = "hi"
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT language FROM retailer WHERE phone = %s", (from_phone,))
+            r = cur.fetchone()
+            if r and (r["language"] or "").lower().startswith("en"):
+                stt_lang = "en"
+    transcript = transcribe_audio_bytes(audio_bytes, audio.filename or "voice.webm", language=stt_lang)
     if not transcript:
         return {
             "transcript": "",

@@ -108,18 +108,24 @@ def parse_retailer_message(text: str, history: list[dict] | None = None) -> Reta
     return _fallback_parse(text)
 
 
-def transcribe_audio_bytes(audio_bytes: bytes, filename: str = "voice.ogg") -> str:
-    """Transcribe raw voice-note bytes via Groq whisper-large-v3-turbo across configured keys."""
+def transcribe_audio_bytes(audio_bytes: bytes, filename: str = "voice.ogg", language: str = "hi") -> str:
+    """Transcribe raw voice-note bytes via Groq whisper-large-v3 across configured keys."""
     settings = get_settings()
     if not settings.groq_api_keys or not audio_bytes:
         return ""
+    stt_lang = "en" if (language or "").lower().startswith("en") else "hi"
     for api_key in settings.groq_api_keys:
         try:
             client = Groq(api_key=api_key)
             tx = client.audio.transcriptions.create(
                 file=(filename, audio_bytes),
                 model=settings.stt_model,
-                prompt="Hindi, Hinglish, and English agricultural inputs like DAP, Urea, Gehun, Dhaan, Moong, Zinc, Pesticide, Barabanki",
+                language=stt_lang,
+                prompt=(
+                    "Namaste, Gramik, DAP, Urea, Gehun, Dhaan, Moong, Zinc, Imidacloprid, "
+                    "Barabanki, Lucknow, Sitapur, Hardoi, Seeds, Fertilisers. "
+                    "नमस्ते, मेरी दुकान का नाम करण है, बाराबंकी, लखनऊ, सीतापुर, हरदोई, डीएपी, यूरिया।"
+                ),
             )
             return (tx.text or "").strip()
         except Exception:
