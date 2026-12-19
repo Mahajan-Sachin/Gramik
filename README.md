@@ -1,86 +1,132 @@
 # Gramik: WhatsApp Price Clusters for B2B Agri-Input Trading
 
-A live price clustering, automated WhatsApp alerting, and human sales agent handover system for B2B agri-input trading across Uttar Pradesh.
+Live price clustering, automated WhatsApp alerting, voice-note ordering, and human sales-agent handover for B2B agri-input trading across Uttar Pradesh.
 
-## 1. What Was Built & Why
-Agri-input prices (seeds, fertilisers, crop protection, nutrition) fluctuate hourly across UP districts. Manually messaging retailers on WhatsApp leads to stale quotes and ungrouped sales routing.
+- **Live Deployment:** [https://gramik-sable.vercel.app](https://gramik-sable.vercel.app)
+- **Repository:** [https://github.com/Mahajan-Sachin/Gramik](https://github.com/Mahajan-Sachin/Gramik)
+
+---
+
+## 1. Problem & System Overview
+
+Agri-input prices (seeds, fertilisers, crop protection, nutrition) shift hourly by district, brand, and pack size. Manual WhatsApp quoting creates stale prices and ungrouped sales routing.
 
 This system automates the full loop:
-- **Hourly Price Feed (`M1`):** Ingests district-level SKU prices idempotently (`run_key` deduplication), updating `price_current` and appending to `price_history`.
-- **Unsupervised ML Clustering (`M2`, `M3`):** Uses **per-category DBSCAN** (`numpy`) on `[price, 1h % change, 4h % change, 4h volatility]` to group SKU-locations into readable price bands, detect cluster drift (`created`, `removed`, `range_changed`, `member_moved`), and log every change.
-- **WhatsApp Retailer Bot (`M4`):** Unified `/api/webhook/whatsapp` (Twilio Sandbox + built-in Retailer WhatsApp tab) following **Annexure A** (short lines, numbered options, Hindi/Hinglish/multilingual support, prices in Rs.). Powered by a **LangGraph ToolNode ReAct Agent** (`backend/agent_graph.py` with `ChatGroq` `openai/gpt-oss-20b`/`120b` + PostgreSQL conversation memory) and **Groq Whisper** (`whisper-large-v3-turbo`) for voice-note orders, supporting multi-item carts, pack-size conversion, and deterministic fallback.
-- **Anti-Spam Cluster Price Alerts (`M5`):** Alerts only retailers linked to clusters whose average price shifts by `>= 2%`, logged in `price_alert_log` with a `(run_id, cluster_id, retailer_id)` unique constraint.
-- **Human Agent Handover & Console (`M6`):** Next.js Web Console showing waiting retailer queues, live cluster prices, 24h price trend sparklines, cluster change logs, and direct WhatsApp reply.
+1. **Idempotent Price Ingestion (`M1`):** `backend/price_feed.py` ingests hourly district-level SKU prices (`run_key` deduplication), updates `price_current`, and appends immutable rows to `price_history`.
+2. **Per-Category DBSCAN Clustering & Drift Detection (`M2`, `M3`):** `backend/clustering.py` groups SKU-location pairs using `numpy` DBSCAN over 4 standardized features, matches clusters across runs via Jaccard overlap (`>= 0.4`), and writes `created`, `removed`, `range_changed`, and `member_moved` events to `cluster_change_log`.
+3. **Multilingual LangGraph WhatsApp Agent (`M4`):** `backend/whatsapp.py` + `backend/agent_graph.py` expose `/api/webhook/whatsapp` (Twilio Sandbox + Web Console simulator) and `/api/webhook/whatsapp-voice` (browser `MediaRecorder` + Groq `whisper-large-v3` STT). Supports strict Devanagari Hindi (`1`), strict English (`2`), and adaptive Hinglish/Punjabi/regional chat with PostgreSQL-backed conversation memory, multi-item cart management, 15-minute price locks, and deterministic NLU fallback (`backend/nlu.py`).
+4. **Anti-Spam Cluster Alerts (`M5`):** `dispatch_cluster_alerts` notifies only retailers subscribed to clusters whose average price moves by `>= 2%`, deduplicated via `(run_id, cluster_id, retailer_id)` in `price_alert_log`.
+5. **Human Agent Handover & Web Console (`M6`):** `app/page.tsx` provides an Agent Inbox (waiting queues, linked cluster prices, 24h sparklines, direct reply back to WhatsApp), Live Clusters & Change Log, Orders & Alert Log, and an interactive Retailer WhatsApp tab with Mic voice recording and 1-click Reset.
 
-## 2. Architecture Diagram
+---
+
+## 2. Architecture
 
 ```mermaid
 flowchart LR
-    Feed["Hourly Price Feed / Simulator"] --> DB[("Prisma PostgreSQL")]
-    DB --> DBSCAN["DBSCAN Clustering & Change Detector"]
+    Feed["Price Feed Simulator (/api/price-runs/trigger)"] --> DB[("Neon PostgreSQL")]
+    DB --> DBSCAN["Per-Category DBSCAN + Change Detector"]
     DBSCAN --> DB
-    DBSCAN -->|"Price Change >= 2%"| Alerts["Anti-Spam Alert Dispatcher"]
-    Alerts -->|"Twilio REST API"| WA["Retailer WhatsApp"]
-    WA -->|"Webhook POST"| FastAPI["FastAPI /api/webhook/whatsapp"]
-    FastAPI -->|"Voice Note"| Whisper["Groq Whisper STT"]
-    FastAPI -->|"Text / Hinglish"| NLU["LangChain-Groq Structured NLU"]
-    NLU --> DB
-    FastAPI -->|"Handover / Alert Reply"| Console["Next.js Agent Web Console"]
+    DBSCAN -->|"Avg shift >= 2%"| Alerts["Anti-Spam Alert Dispatcher"]
+    Alerts -->|"Twilio REST + Log"| WA["Retailer WhatsApp"]
+    WA -->|"Text / Twilio Webhook"| API["FastAPI /api/webhook/whatsapp"]
+    WA -->|"Browser Mic Audio"| VoiceAPI["FastAPI /api/webhook/whatsapp-voice"]
+    VoiceAPI -->|"Groq whisper-large-v3"| API
+    API -->|"LangGraph ToolNode + Fallback"| DB
+    API -->|"Handover / Load-Balanced Agent"| Console["Next.js Agent Console"]
     Console -->|"/api/agent/reply"| WA
 ```
 
-## 3. Database Tables (Annexure B)
-All tables live in PostgreSQL (`backend/db.py`):
-- `location` (4 UP districts: Barabanki, Lucknow, Sitapur, Hardoi)
-- `product` (28 SKUs across Seeds, Fertilisers, Crop Protection, Nutrition, with Hindi/Hinglish `aliases`, `pack_size`, `unit`)
-- `price_run` (`run_key` unique, `rows_in`, `rows_changed`)
-- `price_current` (`sku_id`, `location_id`, `price`, `updated_at`)
-- `price_history` (`sku_id`, `location_id`, `price`, `run_id`, `recorded_at`)
-- `cluster` (`id`, `label`, `method='dbscan'`, `min_price`, `max_price`, `avg_price`, `agent_id`)
-- `cluster_member` (`cluster_id`, `sku_id`, `location_id`, `since_run_id`)
-- `cluster_change_log` (`run_id`, `cluster_id`, `change_type`, `details`)
-- `agent` (3 active sales agents)
-- `retailer` & `retailer_cluster` (100 seeded retailers + onboarded WhatsApp users)
-- `message` (`retailer_id`, `agent_id`, `state`, `direction`, `body`, `wa_message_id` unique)
-- `orders` & `order_item` (with 15-minute `price_locked_until`)
-- `price_alert_log` (`run_id`, `cluster_id`, `retailer_id`, `delivery_status`)
+### Key Design Decisions
+- **Per-category clustering:** Clustering is scoped within each category (`Seeds`, `Fertilisers`, `Crop Protection`, `Nutrition`) so high-value pesticide packs do not merge with 50kg fertiliser bags solely on raw rupee value.
+- **No row-lock deadlocks:** `handle_inbound_whatsapp` commits state updates before invoking `run_langgraph_agent`, ensuring LangGraph tool calls opening pooled Neon connections never block on uncommitted row locks.
+- **Multi-account LLM failover with RPD cooldown:** `run_langgraph_agent` rotates across `GROQ_API_KEY`, `GROQ_API_KEY2`, `GROQ_API_KEY3` and models (`qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, `openai/gpt-oss-120b`) with `max_tokens=512`, `max_retries=0`, and a 120s cooldown cache on `429` rate limits, falling back to `parse_retailer_message` + rule-based NLU if all keys are exhausted.
 
-## 4. How Clustering Works & Update Frequency
-- **Method:** Per-category `StandardScaler` + `DBSCAN(eps=0.75, min_samples=2)` over 4 features: current price, 1h % change, 4h % change, and 4h rolling volatility. Running per category prevents unrelated products (e.g., pesticides vs. fertiliser bags) from merging solely on rupee value. DBSCAN noise points (`-1`) are assigned singleton outlier clusters so every SKU-location always has a valid `cluster_id`.
-- **Change Detection:** New clusters are matched against previous clusters via Jaccard overlap (`>= 0.4`) to preserve IDs and agent ownership, while emitting `created`, `removed`, `range_changed`, and `member_moved` events into `cluster_change_log`.
-- **Frequency:** Runs automatically on every hourly price feed (`/api/price-runs/trigger`) and on-demand from the Agent Console for live demos.
+---
 
-## 5. WhatsApp Chat Format (Annexure A)
-- **Onboarding:** Language (`1. Hindi / 2. English`) -> Shop Name -> Pin Code (auto-maps UP district) -> Product Categories.
-- **Rate Query & Order:** Short Hindi lines, `1. Order karein  2. Aur products  3. Agent se baat karein`, pack-size aware quantity conversion (e.g., `"50 kg"` -> exact bags/packs), 15-minute price lock, `#GRM-xxxx` order IDs.
-- **Price Alerts & Handover:** Automatic rate-change alert with `1. Order karein  2. Agent se baat karein`. Replying `2`, replying to an alert, or unrecognized queries route to the cluster's assigned human agent.
+## 3. Database Schema (Neon PostgreSQL)
 
-## 6. How to Run Locally
+Schema and connection pooling (`SimpleConnectionPool` with TCP keepalives) live in [`backend/db.py`](backend/db.py):
+
+| Table | Purpose & Key Columns |
+| :--- | :--- |
+| `location` | 4 UP districts: Barabanki, Lucknow, Sitapur, Hardoi |
+| `product` | 28 SKUs with `aliases`, `category`, `brand`, `pack_size`, `unit`, `stock_available` |
+| `price_run` | Run metadata with unique `run_key`, `started_at`, `finished_at`, `rows_in`, `rows_changed` |
+| `price_current` | Latest price per `(sku_id, location_id)` |
+| `price_history` | Append-only historical prices linked to `run_id` |
+| `cluster` | Cluster metadata (`label`, `method='dbscan'`, `min_price`, `max_price`, `avg_price`, `agent_id`) |
+| `cluster_member` | Current `(cluster_id, sku_id, location_id, since_run_id)` assignments |
+| `cluster_change_log` | `created`, `removed`, `range_changed`, `member_moved` audit log |
+| `agent` | 3 active sales agents (`Rahul Verma`, `Priya Tiwari`, `Amit Yadav`) |
+| `retailer` & `retailer_cluster` | 100+ seeded retailers + onboarded users mapped to district & category clusters |
+| `message` | Full inbound/outbound chat log with unique `wa_message_id` and state tracking |
+| `orders` & `order_item` | `#GRM-xxxx` orders with 15-minute `price_locked_until` |
+| `price_alert_log` | Deduplicated cluster alert sends `(run_id, cluster_id, retailer_id)` |
+
+---
+
+## 4. Clustering Method & Update Cadence
+
+- **Features:** `[current_price, 1h_pct_change, 4h_pct_change, 4h_rolling_volatility]`, standardized per category (`StandardScaler`).
+- **Algorithm:** Pure NumPy `DBSCAN(eps=0.75, min_samples=2)`. Noise points (`-1`) are placed into singleton outlier clusters so every SKU-location always holds a valid `cluster_id`.
+- **Stability & Ownership:** Jaccard similarity (`>= 0.4`) against the previous run preserves cluster IDs and assigned agents across minor price shifts; new clusters are assigned to the least-loaded active agent.
+- **Cadence:** Executes automatically at the end of every price run via `POST /api/price-runs/trigger` (or the **Run Hourly Price Feed** button in the console).
+
+---
+
+## 5. WhatsApp Chat Flow (Annexure A)
+
+- **Onboarding:** Greeting prompts `1. Hindi  2. English` (plus free-form Hinglish/regional languages). Option `1` switches to strict Devanagari Hindi; option `2` switches to strict English. Collects shop/farmer name, 6-digit UP pin code (or district), and interested categories.
+- **Rate Query & Multi-Item Ordering:** Recognizes Hindi/Hinglish/voice queries (e.g., `"DAP ka rate"`, `"Moong dal 4kg wala ka 10 bags pack kardo"`), maps units (`bag`, `bori`, `pack`) to pack counts, locks rates for 15 minutes, and generates `#GRM-xxxx` order IDs.
+- **Domain Guardrail & Handover:** Off-topic queries (e.g., general coding questions) are declined and redirected to agri-inputs. Requests for human assistance or unrecognized intents route directly to the cluster's assigned sales agent in `Agent Inbox`.
+
+---
+
+## 6. Local Setup & Run Commands
 
 ```bash
-# 1. Configure environment
-cp .env.example .env   # Fill DATABASE_URL, GROQ_API_KEY, TWILIO_*
+# 1. Environment variables
+cp .env.example .env
+# Populate DATABASE_URL, GROQ_API_KEY (and optional GROQ_API_KEY2/3), TWILIO_*
 
-# 2. Install Python deps & seed database (28 SKUs, 4 districts, 100 retailers, 24 hourly runs)
+# 2. Install Python dependencies & seed Neon Postgres
 pip install -r requirements.txt
 python -m backend.seed
 
-# 3. Run backend tests
+# 3. Run automated test suite
 pytest -v tests/test_core.py
 
-# 4. Start FastAPI backend & Next.js Agent Console
+# 4. Run backend API and Next.js frontend
 uvicorn backend.app:app --reload --port 8000
 npm install && npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) for the Agent Console & Live Cluster Dashboard.
+Open [http://localhost:3000](http://localhost:3000).
 
-## 7. What Is Done, What Is Not Done & Known Issues
-- **Done:** All 6 core modules (`M1`–`M6`), 24h cluster trend sparklines (bonus), Groq Hinglish structured NLU + Whisper voice-note STT (bonus), load-balanced agent assignment (bonus), 15-min price lock (bonus), pytest suite, and Vercel-ready config.
-- **Known Issues / Limitations:**
-  - Twilio Sandbox trial accounts expire sessions every 72 hours (re-send `join <code-word>` to reactivate) and restrict outbound free-form `Body` pushes without a pre-approved `ContentSid` (`21654`); TwiML webhook replies support full free-form Hindi/English text, and all alerts are logged in `price_alert_log`.
-  - Real payments, WhatsApp Business verification, and delivery routing are out of scope.
+---
 
-## 8. Where AI Was Used
-- **Runtime AI in the Product:** `langchain-groq` (`openai/gpt-oss-120b` / `20b` with Pydantic structured output) for Hinglish/Hindi intent & entity extraction, plus Groq `whisper-large-v3-turbo` for voice-note transcription.
-- **Development Assistance:** AI coding assistance was used to scaffold FastAPI routes, SQL schema, Next.js UI components, and pytest cases, with all clustering math, state transitions, and DB queries verified via `pytest`.
+## 7. Verification & Test Results
+
+All checks below were executed against the Neon PostgreSQL database after final code cleanup (`ae8fc08`):
+
+| Check | Command | Result |
+| :--- | :--- | :--- |
+| Backend integration & agent suite | `pytest -v tests/test_core.py` | **6/6 passed** (`health`, `price_feed`, `clusters`, `nlu_fallback`, `whatsapp_onboarding_order_and_handover`, `multilingual_punjabi_and_memory`) |
+| TypeScript type check | `npx tsc --noEmit` | **0 errors** |
+| Production frontend build | `npm run build` | **0 errors** (static routes compiled) |
+| Voice webhook smoke test | `POST /api/webhook/whatsapp-voice` | **200 OK** (Groq `whisper-large-v3` with `hi`/`en` hint) |
+| Live E2E browser QA (Playwright) | [gramik-sable.vercel.app](https://gramik-sable.vercel.app) | Verified `Reset` -> `hello` -> `1` (Devanagari Hindi) -> `Karan Agro` -> `225001` -> `5` -> `DAP ka rate` and English (`2`) onboarding |
+
+---
+
+## 8. Scope, Known Limitations & AI Usage
+
+- **Completed:** Core modules `M1`-`M6`, plus all 5 bonus items (24h price trend sparklines, Hinglish/multilingual NLU with fallback, agent load balancing, 15-min price lock, and browser + Twilio Whisper voice-note ordering).
+- **Known Limitations:**
+  - Price runs are triggered via API/console button (`POST /api/price-runs/trigger`) rather than an always-on cron daemon on Vercel Hobby tier.
+  - Twilio Sandbox trial sessions expire every 72 hours (`join <code-word>`) and require pre-approved `ContentSid` templates for unsolicited outbound pushes (`21654`); TwiML replies and the built-in Web Console work without template restrictions.
+  - Real payments, WhatsApp Business verification, and delivery routing are out of scope per the brief.
+- **Where AI Was Used:**
+  - **Runtime:** LangGraph ReAct agent (`langchain-groq`: `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, `openai/gpt-oss-120b`) for conversational tool-calling, plus Groq `whisper-large-v3` for Hindi/English speech-to-text.
+  - **Engineering:** AI coding assistance was used for FastAPI/Next.js scaffolding, SQL/test authoring, and debugging; all DBSCAN clustering logic, DB migrations, and end-to-end flows were verified directly via `pytest`, `tsc`, and live browser testing.
