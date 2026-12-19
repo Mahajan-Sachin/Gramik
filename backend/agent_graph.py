@@ -67,7 +67,8 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any], include_o
         with get_conn() as conn:
             with conn.cursor() as cur:
                 if language:
-                    cur.execute("UPDATE retailer SET language = %s WHERE id = %s", (language[:16], retailer_id))
+                    norm_lang = "en" if language.strip().lower().startswith("en") else language.strip()[:16]
+                    cur.execute("UPDATE retailer SET language = %s WHERE id = %s", (norm_lang, retailer_id))
                 if shop_name:
                     cur.execute("UPDATE retailer SET shop_name = %s, owner_name = %s WHERE id = %s", (shop_name[:80], shop_name[:80], retailer_id))
                 if resolved_dist:
@@ -352,21 +353,22 @@ def run_langgraph_agent(
     tools = _build_tools(retailer_id, district, ctx, include_onboarding=onboarding_pending)
     tool_node = ToolNode(tools)
 
+    is_en = (language or "").strip().lower().startswith("en")
     onboard_note = ""
     if onboarding_pending:
-        onboard_note = """
+        all_cat = "5. All products" if is_en else "5. Sabhi products"
+        onboard_note = f"""
 ONBOARDING MODE (profile incomplete):
 - Answer any user question naturally using conversation memory (e.g. if they ask "what name did I tell you?"), AND gently ask for the next missing onboarding detail via `save_retailer_profile`:
-  1. Language (Hindi / English / Hinglish / Punjabi / Haryanvi / Bhojpuri — adapt to whatever language the user writes in!)
+  1. Language (Hindi / English / Hinglish / Punjabi / Haryanvi / Bhojpuri)
   2. Shop name (or personal name if they are a farmer)
   3. 6-digit UP Pin code (or district: Barabanki, Lucknow, Sitapur, Hardoi). IMPORTANT: When user sends a 6-digit pin code (e.g. '225001'), ALWAYS call `save_retailer_profile(pin_code='225001')` immediately — it resolves the district automatically! Never ask for district again if pin_code resolved it.
-  4. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  5. Sabhi products`). If user picks `5`, pass `categories_csv='Seeds,Fertilisers,Crop Protection,Nutrition'` to `save_retailer_profile`.
+  4. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  {all_cat}`). If user picks `5`, pass `categories_csv='Seeds,Fertilisers,Crop Protection,Nutrition'` to `save_retailer_profile`.
 - Once all 4 are saved and `save_retailer_profile` returns "Onboarding complete!", tell them `Registration complete (<district>)!` and invite them to check rates or browse categories.
 """
 
-    is_en = language == "en"
     lang_hint = (
-        "STRICTLY ENGLISH ONLY (do NOT use Hindi/Hinglish words like 'karein', 'batao', 'ke liye')"
+        "STRICTLY PURE ENGLISH ONLY! Ignore Hinglish in earlier history. Never use Hindi/Hinglish words like 'apna', 'batayein', 'karein', 'batao', 'bhejein', 'ke liye', 'hai'"
         if is_en
         else "the user's own language (use clean Roman Hinglish by default if user wrote in Hinglish/numbers, or match Punjabi/Haryanvi/Bhojpuri/Devanagari if user wrote in that script)"
     )
@@ -399,13 +401,14 @@ Rules:
             if _COOLDOWN_UNTIL.get((api_key[-6:], model_name), 0) > now:
                 continue
             try:
-                llm = ChatGroq(
+                base_llm = ChatGroq(
                     api_key=api_key,
                     model=model_name,
                     temperature=0.2,
                     timeout=15,
                     max_retries=0,
-                ).bind_tools(tools)
+                )
+                llm = base_llm.bind_tools(tools)
 
                 def call_model(state: AgentState):
                     resp = llm.invoke(state["messages"])
@@ -441,6 +444,18 @@ Rules:
                 reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).strip()
                 reply = reply.replace("\u202f", "").replace("\u2003", "  ").replace("\u00a0", " ")
                 if reply:
+                    if is_en and any(
+                        w in re.findall(r"[a-z]+", reply.lower())
+                        for w in ("apna", "apni", "batayein", "bataiye", "bhejein", "karein", "chunein", "aapko", "aapka", "hai", "hain", "kya")
+                    ):
+                        # Strip Hinglish leak in strict English mode by asking the same model to translate cleanly
+                        tr = base_llm.invoke([
+                            SystemMessage(content="Translate this WhatsApp message into crisp, natural English ONLY. Keep all numbers/prices/options exact."),
+                            HumanMessage(content=reply),
+                        ])
+                        tr_text = re.sub(r"<think>.*?</think>", "", (tr.content or ""), flags=re.DOTALL).strip()
+                        if tr_text:
+                            reply = tr_text
                     return (reply, bool(ctx.pop("handover_triggered", False)))
             except Exception as exc:
                 msg = str(exc)
