@@ -241,13 +241,14 @@ def handle_inbound_whatsapp(
                 if is_brand_new:
                     reply = "Gramik mein swagat hai! Language chunein:\n1. Hindi\n2. English"
                     new_state = "ONBOARD_LANG"
-                elif text in ("1", "2") or "hindi" in text.lower() or "english" in text.lower():
+                elif text in ("1", "2") or any(w in text.lower() for w in ("hindi", "english", "hinglish")):
                     lang = "en" if (text == "2" or "english" in text.lower()) else "hi"
                     cur.execute("UPDATE retailer SET language = %s WHERE id = %s", (lang, ret_id))
+                    prefix = "Bilkul, Hinglish chalegi! " if "hinglish" in text.lower() else ""
                     reply = (
                         "Please send your shop name (or your own name if you are a farmer)."
                         if lang == "en"
-                        else "Apni dukaan ka naam bhejein (ya kisan hain toh apna naam likhein)."
+                        else f"{prefix}Apni dukaan ka naam bhejein (ya kisan hain toh apna naam likhein)."
                     )
                     new_state = "ONBOARD_SHOP"
                 else:
