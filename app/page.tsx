@@ -45,6 +45,9 @@ type ClusterFull = ClusterSummary & {
   method: string;
   agent_name: string | null;
   updated_at?: string;
+  pct_1h?: number;
+  pct_4h?: number;
+  vol_4h?: number;
   member_count: number;
   retailer_count: number;
   members: ClusterMember[];
@@ -717,6 +720,25 @@ export default function GramikConsole() {
                             <span>Range: Rs.{c.min_price.toFixed(0)}-{c.max_price.toFixed(0)}</span>
                             <span>Agent: <strong>{c.agent_name}</strong></span>
                             <span>{c.retailer_count} retailers</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-1.5 flex flex-wrap items-center gap-2">
+                            <span className="bg-slate-100 px-1.5 py-0.5 rounded font-medium">
+                              1h:{" "}
+                              <strong className={(c.pct_1h ?? 0) >= 0 ? "text-emerald-700" : "text-rose-700"}>
+                                {(c.pct_1h ?? 0) >= 0 ? "+" : ""}
+                                {(c.pct_1h ?? 0).toFixed(2)}%
+                              </strong>
+                            </span>
+                            <span className="bg-slate-100 px-1.5 py-0.5 rounded font-medium">
+                              4h:{" "}
+                              <strong className={(c.pct_4h ?? 0) >= 0 ? "text-emerald-700" : "text-rose-700"}>
+                                {(c.pct_4h ?? 0) >= 0 ? "+" : ""}
+                                {(c.pct_4h ?? 0).toFixed(2)}%
+                              </strong>
+                            </span>
+                            <span className="bg-slate-100 px-1.5 py-0.5 rounded font-medium text-slate-700">
+                              4h Vol: <strong>{(c.vol_4h ?? 0).toFixed(2)}%</strong>
+                            </span>
                           </div>
                           <div className="text-[10px] text-slate-400 mt-1">
                             Updated: {fmtStamp(c.updated_at)} · {c.method.toUpperCase()}

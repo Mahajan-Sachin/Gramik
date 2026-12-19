@@ -1,4 +1,6 @@
+from collections import defaultdict
 from typing import Optional
+import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -151,6 +153,22 @@ def list_clusters():
         with conn.cursor() as cur:
             cur.execute(
                 """
+                SELECT sku_id, location_id, price
+                FROM (
+                    SELECT sku_id, location_id, price,
+                           ROW_NUMBER() OVER (PARTITION BY sku_id, location_id ORDER BY recorded_at DESC, id DESC) AS rn
+                    FROM price_history
+                ) t
+                WHERE rn <= 5
+                ORDER BY sku_id, location_id, rn ASC
+                """
+            )
+            hist_map: dict[tuple[int, int], list[float]] = defaultdict(list)
+            for r in cur.fetchall():
+                hist_map[(r["sku_id"], r["location_id"])].append(float(r["price"]))
+
+            cur.execute(
+                """
                 SELECT c.id, c.cluster_key, c.label, c.method, c.min_price, c.max_price, c.avg_price,
                        c.agent_id, a.name AS agent_name, c.updated_at,
                        COUNT(DISTINCT cm.sku_id || '-' || cm.location_id) AS member_count,
@@ -168,7 +186,7 @@ def list_clusters():
                 cur.execute(
                     """
                     SELECT p.id AS sku_id, p.name AS sku_name, p.category, p.pack_size, p.unit,
-                           l.district, pc.price
+                           l.id AS location_id, l.district, pc.price
                     FROM cluster_member cm
                     JOIN product p ON p.id = cm.sku_id
                     JOIN location l ON l.id = cm.location_id
@@ -178,7 +196,26 @@ def list_clusters():
                     """,
                     (c["id"],),
                 )
-                c["members"] = [dict(m) for m in cur.fetchall()]
+                members = [dict(m) for m in cur.fetchall()]
+                p1_list, p4_list, vol_list = [], [], []
+                for m in members:
+                    h = hist_map.get((m["sku_id"], m["location_id"]), [float(m["price"])])
+                    curr_p = float(m["price"])
+                    p1 = h[1] if len(h) > 1 else curr_p
+                    p4 = h[-1] if len(h) > 1 else curr_p
+                    pct_1h = round(((curr_p - p1) / max(p1, 1.0)) * 100.0, 2)
+                    pct_4h = round(((curr_p - p4) / max(p4, 1.0)) * 100.0, 2)
+                    vol_4h = round((float(np.std(h)) / max(float(np.mean(h)), 1.0)) * 100.0, 2) if len(h) > 1 else 0.0
+                    m["pct_1h"] = pct_1h
+                    m["pct_4h"] = pct_4h
+                    m["vol_4h"] = vol_4h
+                    p1_list.append(pct_1h)
+                    p4_list.append(pct_4h)
+                    vol_list.append(vol_4h)
+                c["members"] = members
+                c["pct_1h"] = round(sum(p1_list) / len(p1_list), 2) if p1_list else 0.0
+                c["pct_4h"] = round(sum(p4_list) / len(p4_list), 2) if p4_list else 0.0
+                c["vol_4h"] = round(sum(vol_list) / len(vol_list), 2) if vol_list else 0.0
     return {"clusters": clusters}
 
 
