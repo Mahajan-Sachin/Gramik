@@ -8,13 +8,6 @@ from backend.config import get_settings
 from backend.db import get_conn
 from backend.nlu import _fallback_parse, parse_retailer_message, transcribe_voice_note
 
-PIN_TO_DISTRICT = {
-    "225": "Barabanki",
-    "226": "Lucknow",
-    "261": "Sitapur",
-    "241": "Hardoi",
-}
-
 CATEGORIES = ["Seeds", "Fertilisers", "Crop Protection", "Nutrition"]
 
 
@@ -55,43 +48,6 @@ def send_twilio_whatsapp(to_phone: str, body: str) -> tuple[str, Optional[str]]:
         return (f"twilio_err_{resp.status_code}", resp.text[:200])
     except Exception as exc:
         return ("twilio_exception", str(exc)[:200])
-
-
-def _district_from_pin(pin: str) -> Optional[str]:
-    digits = re.sub(r"\D", "", pin)
-    if len(digits) == 6 and digits[:3] in PIN_TO_DISTRICT:
-        return PIN_TO_DISTRICT[digits[:3]]
-    return None
-
-
-def _link_retailer_clusters(cur, retailer_id: int, district: str, categories: list[str] | None) -> None:
-    cur.execute("DELETE FROM retailer_cluster WHERE retailer_id = %s", (retailer_id,))
-    if categories:
-        cur.execute(
-            """
-            SELECT DISTINCT cm.cluster_id
-            FROM cluster_member cm
-            JOIN location l ON l.id = cm.location_id
-            JOIN product p ON p.id = cm.sku_id
-            WHERE l.district = %s AND p.category = ANY(%s)
-            """,
-            (district, categories),
-        )
-    else:
-        cur.execute(
-            """
-            SELECT DISTINCT cm.cluster_id
-            FROM cluster_member cm
-            JOIN location l ON l.id = cm.location_id
-            WHERE l.district = %s
-            """,
-            (district,),
-        )
-    for row in cur.fetchall():
-        cur.execute(
-            "INSERT INTO retailer_cluster (retailer_id, cluster_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-            (retailer_id, row["cluster_id"]),
-        )
 
 
 def _search_products(cur, query: str, district: str) -> list[dict[str, Any]]:
