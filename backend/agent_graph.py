@@ -145,6 +145,24 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any], include_o
                 sql += " ORDER BY p.id LIMIT 10"
                 cur.execute(sql, params)
                 rows = cur.fetchall()
+                if not rows and q and " " in q:
+                    # Fallback: match any meaningful keyword token (e.g. "moong dal" -> "moong")
+                    for tok in q.split():
+                        if len(tok) >= 3:
+                            cur.execute(
+                                """
+                                SELECT p.id, p.name, p.category, p.pack_size, p.unit, pc.price, pc.stock_available, pc.updated_at
+                                FROM product p
+                                JOIN price_current pc ON pc.sku_id = p.id
+                                JOIN location l ON l.id = pc.location_id
+                                WHERE l.district = %s AND (LOWER(p.name) LIKE %s OR LOWER(p.aliases) LIKE %s)
+                                ORDER BY p.id LIMIT 10
+                                """,
+                                (district, f"%{tok}%", f"%{tok}%"),
+                            )
+                            rows = cur.fetchall()
+                            if rows:
+                                break
                 if not rows:
                     return f"No products matched '{query or category}' in {district}."
                 out = []
@@ -381,11 +399,13 @@ ONBOARDING MODE (profile incomplete):
 {onboard_note}
 Rules:
 - Keep replies short (plain WhatsApp text: NEVER use markdown **bold**, ## headings, or tables).
+- ONLY answer Gramik B2B agri-input topics (products, prices, orders, delivery, alerts, human agents). Politely decline off-topic requests (coding, DFS, math, essays, general chat) and redirect to agri-inputs.
 - ALWAYS call lookup_products_and_prices before quoting any price/stock.
+- Treat "bag", "bori", "packet", "pack", "bottle" interchangeably as packs; never nitpick unit wording (e.g. "10 bags" of a 4kg seed pack = 10 packs).
 - Use manage_cart_and_order for single/multi-item cart. NEVER assume qty=1 or auto-confirm in same turn as add; ask qty first, then show cart + `{lock_tpl}`. On confirm, include `{order_tpl}`.
 - On single product rate, end with: `{rate_opts}`.
 - If user replies `1` right after you showed a single product rate, do NOT repeat the rate: ask for quantity (`{"How many bags or kg would you like?" if is_en else "Kitne bag ya kg chahiye?"}`).
-- On agent/order questions, call get_my_orders_and_agents. Only call handover_to_human_agent if user asks for human agent, then say `{handover_tpl}`."""
+- On agent/order questions (e.g. "which agent?", "my orders"), call get_my_orders_and_agents. If user asks for agent help/talk/call (e.g. "agent help chahiye"), call handover_to_human_agent IMMEDIATELY without asking them to pick an agent, then say `{handover_tpl}`."""
 
     lc_messages: list[BaseMessage] = [SystemMessage(content=sys_prompt)]
     for h in history[-6:]:
@@ -405,6 +425,7 @@ Rules:
                     api_key=api_key,
                     model=model_name,
                     temperature=0.2,
+                    max_tokens=512,
                     timeout=15,
                     max_retries=0,
                 )
