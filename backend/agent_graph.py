@@ -359,12 +359,12 @@ def run_langgraph_agent(
         all_cat = "5. All products" if is_en else "5. Sabhi products"
         onboard_note = f"""
 ONBOARDING MODE (profile incomplete):
-- Answer any user question naturally using conversation memory (e.g. if they ask "what name did I tell you?"), AND gently ask for the next missing onboarding detail via `save_retailer_profile`:
-  1. Language (Hindi / English / Hinglish / Punjabi / Haryanvi / Bhojpuri)
-  2. Shop name (or personal name if they are a farmer)
-  3. 6-digit UP Pin code (or district: Barabanki, Lucknow, Sitapur, Hardoi). IMPORTANT: When user sends a 6-digit pin code (e.g. '225001'), ALWAYS call `save_retailer_profile(pin_code='225001')` immediately — it resolves the district automatically! Never ask for district again if pin_code resolved it.
-  4. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  {all_cat}`). If user picks `5`, pass `categories_csv='Seeds,Fertilisers,Crop Protection,Nutrition'` to `save_retailer_profile`.
-- Once all 4 are saved and `save_retailer_profile` returns "Onboarding complete!", tell them `Registration complete (<district>)!` and invite them to check rates or browse categories.
+- Saved so far: language={language or 'en'}, shop_name={shop_name or 'MISSING'}, district={district or 'MISSING'}. NEVER re-ask for anything already saved (especially NEVER re-ask for language!).
+- Answer any user question naturally using conversation memory (e.g. if they ask "what name did I tell you?"), AND gently ask for the next MISSING detail via `save_retailer_profile`:
+  1. Shop name (or personal name if they are a farmer)
+  2. 6-digit UP Pin code (or district: Barabanki, Lucknow, Sitapur, Hardoi). IMPORTANT: When user sends a 6-digit pin code (e.g. '225001'), ALWAYS call `save_retailer_profile(pin_code='225001')` immediately — it resolves the district automatically! Never ask for district again if pin_code resolved it.
+  3. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  {all_cat}`). If user picks `5`, pass `categories_csv='Seeds,Fertilisers,Crop Protection,Nutrition'` to `save_retailer_profile`.
+- Once all are saved and `save_retailer_profile` returns "Onboarding complete!", tell them `Registration complete (<district>)!` and invite them to check rates or browse categories.
 """
 
     lang_hint = (
@@ -380,7 +380,7 @@ ONBOARDING MODE (profile incomplete):
     sys_prompt = f"""Gramik B2B Agri-Input WhatsApp bot for {shop_name or 'customer'} in {district or 'UP'}. Reply in {lang_hint}. Use message history for memory (name, categories, cart).
 {onboard_note}
 Rules:
-- Keep replies short (WhatsApp style, no markdown tables).
+- Keep replies short (plain WhatsApp text: NEVER use markdown **bold**, ## headings, or tables).
 - ALWAYS call lookup_products_and_prices before quoting any price/stock.
 - Use manage_cart_and_order for single/multi-item cart. NEVER assume qty=1 or auto-confirm in same turn as add; ask qty first, then show cart + `{lock_tpl}`. On confirm, include `{order_tpl}`.
 - On single product rate, end with: `{rate_opts}`.
@@ -442,7 +442,7 @@ Rules:
                 final_msg = result["messages"][-1]
                 reply = (final_msg.content or "").strip()
                 reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).strip()
-                reply = reply.replace("\u202f", "").replace("\u2003", "  ").replace("\u00a0", " ")
+                reply = reply.replace("**", "").replace("\u202f", "").replace("\u2003", "  ").replace("\u00a0", " ")
                 if reply:
                     if is_en and any(
                         w in re.findall(r"[a-z]+", reply.lower())
