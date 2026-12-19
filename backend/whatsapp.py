@@ -408,6 +408,7 @@ def handle_inbound_whatsapp(
                     (ret_id,),
                 )
                 hist = list(reversed([dict(r) for r in cur.fetchall()]))
+                conn.commit()  # Release any row locks (e.g. language update) before LangGraph tools open a connection
 
                 # First try full LangGraph Tool-Calling Agent with Postgres memory
                 lg_reply, lg_handover = run_langgraph_agent(
