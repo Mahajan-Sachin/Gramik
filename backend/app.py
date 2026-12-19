@@ -1,10 +1,11 @@
 from typing import Optional
-from fastapi import FastAPI, Form, HTTPException, Request, Response
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from xml.sax.saxutils import escape
 from backend.clustering import recompute_clusters
 from backend.db import get_conn, init_schema
+from backend.nlu import transcribe_audio_bytes
 from backend.price_feed import simulate_hourly_prices
 from backend.whatsapp import dispatch_cluster_alerts, handle_inbound_whatsapp, send_twilio_whatsapp
 
@@ -97,6 +98,24 @@ async def whatsapp_webhook(
     reply_text = escape(res.get("reply") or "")
     twiml = f'<?xml version="1.0" encoding="UTF-8"?><Response><Message>{reply_text}</Message></Response>'
     return Response(content=twiml, media_type="text/xml")
+
+
+@app.post("/api/webhook/whatsapp-voice")
+async def whatsapp_voice_webhook(
+    from_phone: str = Form(..., alias="from"),
+    audio: UploadFile = File(...),
+):
+    """Browser voice-note endpoint: transcribes audio via Groq Whisper and runs the WhatsApp agent."""
+    audio_bytes = await audio.read()
+    transcript = transcribe_audio_bytes(audio_bytes, audio.filename or "voice.webm")
+    if not transcript:
+        return {
+            "transcript": "",
+            "reply": "Awaaz saaf nahi aayi. Dobara bolein ya text bhejein.",
+            "state": "IDLE",
+        }
+    res = handle_inbound_whatsapp(from_phone=from_phone, body=transcript)
+    return {**res, "transcript": transcript}
 
 
 @app.post("/api/price-runs/trigger")

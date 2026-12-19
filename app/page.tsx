@@ -7,11 +7,13 @@ import {
   CheckCircle2,
   Layers,
   MessageSquare,
+  Mic,
   Play,
   RefreshCw,
   Send,
   ShoppingBag,
   Smartphone,
+  Square,
   TrendingUp,
   UserCheck,
 } from "lucide-react";
@@ -112,6 +114,9 @@ export default function GramikConsole() {
   const [simPhone, setSimPhone] = useState("+918168959421");
   const [simInput, setSimInput] = useState("");
   const [simSending, setSimSending] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const sendLockRef = useRef(false);
   const lastSendAtRef = useRef(0);
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -282,6 +287,59 @@ export default function GramikConsole() {
     }
   }
 
+  async function toggleVoiceRecord() {
+    if (recording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
+      return;
+    }
+    if (simSending) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size < 200) return;
+        setSimSending(true);
+        sendLockRef.current = true;
+        try {
+          const fd = new FormData();
+          fd.append("from", simPhone);
+          fd.append("audio", blob, "voice.webm");
+          const res = await fetch("/api/webhook/whatsapp-voice", { method: "POST", body: fd });
+          const data = await res.json();
+          const nowIso = new Date().toISOString();
+          const transcript = data?.transcript ? `🎤 ${data.transcript}` : "🎤 [Voice note]";
+          setChats((prev) => {
+            const idx = prev.findIndex((c) => c.phone === simPhone);
+            const inMsg: ChatMsg = { id: Date.now(), direction: "inbound", body: transcript, state: data?.state || "IDLE", timestamp: nowIso };
+            const outMsgs: ChatMsg[] = data?.reply
+              ? [inMsg, { id: Date.now() + 1, direction: "outbound", body: data.reply, state: data.state || "IDLE", timestamp: new Date().toISOString() }]
+              : [inMsg];
+            if (idx === -1) {
+              return [{ id: -1, phone: simPhone, shop_name: null, district: "UP", state: data?.state || "ONBOARDING", assigned_agent_id: null, agent_name: null, messages: outMsgs, clusters: [] }, ...prev];
+            }
+            return prev.map((c, i) => (i === idx ? { ...c, messages: [...c.messages, ...outMsgs] } : c));
+          });
+        } finally {
+          lastSendAtRef.current = Date.now();
+          sendLockRef.current = false;
+          setSimSending(false);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch {
+      alert("Microphone permission denied or unavailable.");
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Bar */}
@@ -294,7 +352,7 @@ export default function GramikConsole() {
           <p className="text-xs text-emerald-200">
             {health
               ? `${health.products} SKUs · 4 UP Districts · ${health.retailers} Retailers · ${health.clusters} DBSCAN Clusters · ${health.price_runs} Price Runs`
-              : "Connecting to Prisma Postgres..."}
+              : "Connecting to Neon Postgres..."}
           </p>
         </div>
 
@@ -693,11 +751,22 @@ export default function GramikConsole() {
               ))}
             </div>
 
-            <form onSubmit={handleSimSend} className="p-2.5 bg-[#f0f2f5] flex gap-2">
+            <form onSubmit={handleSimSend} className="p-2.5 bg-[#f0f2f5] flex gap-2 items-center">
+              <button
+                type="button"
+                onClick={toggleVoiceRecord}
+                disabled={simSending && !recording}
+                title={recording ? "Stop & send voice note" : "Record voice note (Whisper STT)"}
+                className={`p-2 rounded-full text-white cursor-pointer disabled:opacity-50 ${
+                  recording ? "bg-rose-600 animate-pulse" : "bg-emerald-700 hover:bg-emerald-800"
+                }`}
+              >
+                {recording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
               <input
                 value={simInput}
                 onChange={(e) => setSimInput(e.target.value)}
-                placeholder="Type WhatsApp message (e.g. Namaste, DAP ka rate)..."
+                placeholder={recording ? "Recording voice... click stop to send" : "Type WhatsApp message (e.g. Namaste, DAP ka rate)..."}
                 className="flex-1 bg-white border border-slate-200 rounded-full px-3.5 py-2 text-xs outline-none"
               />
               <button

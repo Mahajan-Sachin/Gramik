@@ -108,6 +108,25 @@ def parse_retailer_message(text: str, history: list[dict] | None = None) -> Reta
     return _fallback_parse(text)
 
 
+def transcribe_audio_bytes(audio_bytes: bytes, filename: str = "voice.ogg") -> str:
+    """Transcribe raw voice-note bytes via Groq whisper-large-v3-turbo across configured keys."""
+    settings = get_settings()
+    if not settings.groq_api_keys or not audio_bytes:
+        return ""
+    for api_key in settings.groq_api_keys:
+        try:
+            client = Groq(api_key=api_key)
+            tx = client.audio.transcriptions.create(
+                file=(filename, audio_bytes),
+                model=settings.stt_model,
+                prompt="Hindi, Hinglish, and English agricultural inputs like DAP, Urea, Gehun, Dhaan, Moong, Zinc, Pesticide, Barabanki",
+            )
+            return (tx.text or "").strip()
+        except Exception:
+            continue
+    return ""
+
+
 def transcribe_voice_note(media_url: str) -> str:
     """Download Twilio voice note (.ogg) and transcribe via Groq whisper-large-v3-turbo."""
     settings = get_settings()
@@ -116,17 +135,4 @@ def transcribe_voice_note(media_url: str) -> str:
     auth = (settings.twilio_account_sid, settings.twilio_auth_token) if settings.twilio_account_sid else None
     resp = httpx.get(media_url, auth=auth, follow_redirects=True, timeout=20)
     resp.raise_for_status()
-    audio_bytes = resp.content
-
-    for api_key in settings.groq_api_keys:
-        try:
-            client = Groq(api_key=api_key)
-            tx = client.audio.transcriptions.create(
-                file=("voice.ogg", audio_bytes),
-                model=settings.stt_model,
-                prompt="Hindi and Hinglish agricultural inputs like DAP, Urea, Gehun, Dhaan, Zinc, Pesticide",
-            )
-            return (tx.text or "").strip()
-        except Exception:
-            continue
-    return ""
+    return transcribe_audio_bytes(resp.content, "voice.ogg")
