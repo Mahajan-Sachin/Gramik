@@ -44,10 +44,61 @@ type ClusterMember = {
 type ClusterFull = ClusterSummary & {
   method: string;
   agent_name: string | null;
+  updated_at?: string;
   member_count: number;
   retailer_count: number;
   members: ClusterMember[];
 };
+
+const CLUSTER_CATEGORIES = ["Seeds", "Fertilisers", "Crop Protection", "Nutrition"] as const;
+const CATEGORY_STYLES: Record<string, { border: string; headerBg: string; badge: string; title: string; pillActive: string }> = {
+  Seeds: {
+    border: "border-emerald-200 border-l-4 border-l-emerald-500",
+    headerBg: "bg-emerald-50 border-emerald-200 text-emerald-900",
+    badge: "bg-emerald-100 text-emerald-800",
+    title: "text-emerald-950",
+    pillActive: "bg-emerald-600 text-white border-emerald-600",
+  },
+  Fertilisers: {
+    border: "border-amber-200 border-l-4 border-l-amber-500",
+    headerBg: "bg-amber-50 border-amber-200 text-amber-900",
+    badge: "bg-amber-100 text-amber-800",
+    title: "text-amber-950",
+    pillActive: "bg-amber-600 text-white border-amber-600",
+  },
+  "Crop Protection": {
+    border: "border-rose-200 border-l-4 border-l-rose-500",
+    headerBg: "bg-rose-50 border-rose-200 text-rose-900",
+    badge: "bg-rose-100 text-rose-800",
+    title: "text-rose-950",
+    pillActive: "bg-rose-600 text-white border-rose-600",
+  },
+  Nutrition: {
+    border: "border-sky-200 border-l-4 border-l-sky-500",
+    headerBg: "bg-sky-50 border-sky-200 text-sky-900",
+    badge: "bg-sky-100 text-sky-800",
+    title: "text-sky-950",
+    pillActive: "bg-sky-600 text-white border-sky-600",
+  },
+};
+const CHANGE_BADGE: Record<string, string> = {
+  created: "bg-emerald-100 text-emerald-800",
+  range_changed: "bg-amber-100 text-amber-800",
+  member_moved: "bg-sky-100 text-sky-800",
+  removed: "bg-rose-100 text-rose-800",
+};
+function getClusterCategory(c: ClusterFull): string {
+  const memCat = c.members?.[0]?.category;
+  if (memCat && CATEGORY_STYLES[memCat]) return memCat;
+  const matched = CLUSTER_CATEGORIES.find((cat) => c.label.startsWith(`${cat}:`));
+  return matched || "Seeds";
+}
+function fmtStamp(iso?: string | null): string {
+  if (!iso) return "Just now";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
 type ChangeLog = {
   id: number;
   run_id: number;
@@ -127,6 +178,7 @@ export default function GramikConsole() {
   const [sendingReply, setSendingReply] = useState(false);
 
   const [clusters, setClusters] = useState<ClusterFull[]>([]);
+  const [clusterCatFilter, setClusterCatFilter] = useState<string>("All");
   const [changes, setChanges] = useState<ChangeLog[]>([]);
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
@@ -598,36 +650,91 @@ export default function GramikConsole() {
 
         {tab === "clusters" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-8 space-y-3">
-              <h2 className="font-semibold text-sm text-slate-700">
-                DBSCAN Price Clusters ({clusters.length})
-              </h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {clusters.map((c) => (
-                  <div key={c.id} className="bg-white border border-slate-200 rounded-lg p-3.5 shadow-xs">
-                    <div className="flex justify-between items-start gap-2">
-                      <div className="font-semibold text-xs text-emerald-900">{c.label}</div>
-                      <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-medium">
-                        {c.method.toUpperCase()}
-                      </span>
+            <div className="lg:col-span-8 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-semibold text-sm text-slate-800">
+                    DBSCAN Price Clusters ({clusters.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Last Price Run:{" "}
+                    <strong>
+                      {changes[0] ? `Run #${changes[0].run_id} · ${fmtStamp(changes[0].created_at)}` : clusters[0]?.updated_at ? fmtStamp(clusters[0].updated_at) : "Seeded"}
+                    </strong>
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={() => setClusterCatFilter("All")}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer ${
+                      clusterCatFilter === "All"
+                        ? "bg-slate-800 text-white border-slate-800"
+                        : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    All ({clusters.length})
+                  </button>
+                  {CLUSTER_CATEGORIES.map((cat) => {
+                    const cnt = clusters.filter((c) => getClusterCategory(c) === cat).length;
+                    const st = CATEGORY_STYLES[cat];
+                    const active = clusterCatFilter === cat;
+                    return (
+                      <button
+                        key={cat}
+                        onClick={() => setClusterCatFilter(cat)}
+                        className={`px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer ${
+                          active ? st.pillActive : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        {cat} ({cnt})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {CLUSTER_CATEGORIES.filter((cat) => clusterCatFilter === "All" || clusterCatFilter === cat).map((cat) => {
+                const catClusters = clusters.filter((c) => getClusterCategory(c) === cat);
+                if (catClusters.length === 0) return null;
+                const st = CATEGORY_STYLES[cat];
+                return (
+                  <div key={cat} className="space-y-2.5">
+                    <div className={`px-3 py-1.5 rounded-md border text-xs font-semibold flex items-center justify-between ${st.headerBg}`}>
+                      <span>{cat}</span>
+                      <span>{catClusters.length} clusters</span>
                     </div>
-                    <div className="text-xs text-slate-600 mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
-                      <span>Avg: <strong>Rs.{c.avg_price.toFixed(0)}</strong></span>
-                      <span>Range: Rs.{c.min_price.toFixed(0)}-{c.max_price.toFixed(0)}</span>
-                      <span>Agent: <strong>{c.agent_name}</strong></span>
-                      <span>{c.retailer_count} retailers</span>
-                    </div>
-                    <div className="mt-2.5 border-t border-slate-100 pt-2 space-y-1 max-h-28 overflow-y-auto">
-                      {c.members.map((m) => (
-                        <div key={`${m.sku_id}-${m.district}`} className="flex justify-between text-[11px] text-slate-600">
-                          <span>{m.sku_name} ({m.district})</span>
-                          <span className="font-medium text-slate-800">Rs.{m.price.toFixed(0)}</span>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {catClusters.map((c) => (
+                        <div key={c.id} className={`bg-white border rounded-lg p-3.5 shadow-xs ${st.border}`}>
+                          <div className="flex justify-between items-start gap-2">
+                            <div className={`font-semibold text-xs ${st.title}`}>{c.label}</div>
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${st.badge}`}>
+                              {cat}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600 mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+                            <span>Avg: <strong>Rs.{c.avg_price.toFixed(0)}</strong></span>
+                            <span>Range: Rs.{c.min_price.toFixed(0)}-{c.max_price.toFixed(0)}</span>
+                            <span>Agent: <strong>{c.agent_name}</strong></span>
+                            <span>{c.retailer_count} retailers</span>
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-1">
+                            Updated: {fmtStamp(c.updated_at)} · {c.method.toUpperCase()}
+                          </div>
+                          <div className="mt-2 border-t border-slate-100 pt-2 space-y-1 max-h-28 overflow-y-auto">
+                            {c.members.map((m) => (
+                              <div key={`${m.sku_id}-${m.district}`} className="flex justify-between text-[11px] text-slate-600">
+                                <span>{m.sku_name} ({m.district})</span>
+                                <span className="font-medium text-slate-800">Rs.{m.price.toFixed(0)}</span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       ))}
                     </div>
                   </div>
-                ))}
-              </div>
+                );
+              })}
             </div>
 
             <div className="lg:col-span-4 space-y-3">
@@ -635,11 +742,13 @@ export default function GramikConsole() {
               <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-[680px] overflow-y-auto">
                 {changes.map((ch) => (
                   <div key={ch.id} className="p-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold uppercase text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`font-semibold uppercase text-[10px] px-1.5 py-0.5 rounded ${CHANGE_BADGE[ch.change_type] || "bg-slate-100 text-slate-700"}`}>
                         {ch.change_type}
                       </span>
-                      <span className="text-[11px] text-slate-400">Run #{ch.run_id}</span>
+                      <span className="text-[11px] text-slate-400">
+                        Run #{ch.run_id} · {fmtStamp(ch.created_at)}
+                      </span>
                     </div>
                     <div className="font-medium text-slate-800 mt-1">{ch.cluster_label}</div>
                     <div className="text-slate-600 mt-0.5">{ch.details}</div>
