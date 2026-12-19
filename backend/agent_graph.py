@@ -426,7 +426,8 @@ STRICT WHATSAPP STYLE (Annexure A):
                 reply = reply.replace("\u202f", "").replace("\u2003", "  ").replace("\u00a0", " ")
                 if reply:
                     return (reply, bool(ctx.pop("handover_triggered", False)))
-            except Exception:
+            except Exception as exc:
+                print(f"[LG_ERR] {model_name}: {type(exc).__name__}: {exc}")
                 continue
 
     return ("", False)
