@@ -409,7 +409,7 @@ def handle_inbound_whatsapp(
                 # First try full LangGraph Tool-Calling Agent with Postgres memory
                 lg_reply, lg_handover = run_langgraph_agent(
                     retailer_id=ret_id,
-                    district=ret["district"] or "",
+                    district=ret["district"] or "Barabanki",
                     language=lang,
                     shop_name=ret["shop_name"] or "",
                     history=hist[:-1],  # exclude current inbound message (passed as user_text)

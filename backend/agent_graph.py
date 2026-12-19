@@ -98,7 +98,8 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
                     missing.append("6-digit UP pin code or district (Barabanki, Lucknow, Sitapur, Hardoi)")
                 if ctx.get("categories") is None and categories is None:
                     missing.append("interested categories (1. Seeds, 2. Fertilisers, 3. Crop Protection, 4. Nutrition, 5. All)")
-                return f"Saved partial profile. Still need: {', '.join(missing)}."
+                dist_msg = f"District resolved to {cur_dist}. " if cur_dist else ""
+                return f"{dist_msg}Saved partial profile. Still need: {', '.join(missing)}."
 
     @tool
     def lookup_products_and_prices(query: str = "", category: str = "") -> str:
@@ -344,7 +345,7 @@ ONBOARDING MODE (profile incomplete):
 - Answer any user question naturally using conversation memory (e.g. if they ask "what name did I tell you?"), AND gently ask for the next missing onboarding detail via `save_retailer_profile`:
   1. Language (Hindi / English / Hinglish / Punjabi / Haryanvi / Bhojpuri — adapt to whatever language the user writes in!)
   2. Shop name (or personal name if they are a farmer)
-  3. 6-digit UP Pin code (or district: Barabanki, Lucknow, Sitapur, Hardoi)
+  3. 6-digit UP Pin code (or district: Barabanki, Lucknow, Sitapur, Hardoi). IMPORTANT: When user sends a 6-digit pin code (e.g. '225001'), ALWAYS call `save_retailer_profile(pin_code='225001')` immediately — it resolves the district automatically! Never ask for district again if pin_code resolved it.
   4. Categories: ALWAYS show all 5 options (`1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition  5. Sabhi products`). If user picks `5`, pass all 4 categories `['Seeds', 'Fertilisers', 'Crop Protection', 'Nutrition']` to `save_retailer_profile`.
 - Once all 4 are saved and `save_retailer_profile` returns "Onboarding complete!", tell them `Registration complete (<district>)!` and invite them to check rates or browse categories.
 """
