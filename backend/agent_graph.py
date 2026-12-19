@@ -394,7 +394,7 @@ Rules:
     lc_messages.append(HumanMessage(content=user_text))
 
     now = time.monotonic()
-    for api_key in settings.groq_api_keys[:1]:
+    for api_key in settings.groq_api_keys:
         for model_name in (settings.nlu_model, settings.nlu_fast_model, "openai/gpt-oss-120b"):
             if _COOLDOWN_UNTIL.get((api_key[-6:], model_name), 0) > now:
                 continue
