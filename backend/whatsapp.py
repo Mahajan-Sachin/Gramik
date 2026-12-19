@@ -3,6 +3,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 import httpx
+from backend.agent_graph import run_langgraph_agent
 from backend.config import get_settings
 from backend.db import get_conn
 from backend.nlu import parse_retailer_message, transcribe_voice_note
@@ -465,120 +466,136 @@ def handle_inbound_whatsapp(
                     new_state = "IDLE"
                     reply = "Order cancel kar diya gaya. Naye rate ke liye product ka naam likhein."
 
-            # 7. IDLE / Natural Language NLU via LangChain-Groq
+            # 7. IDLE / Natural Language LangGraph Agent (with deterministic fallback)
             if not reply and new_state == "IDLE":
                 cur.execute(
-                    "SELECT direction, body FROM message WHERE retailer_id = %s ORDER BY timestamp DESC LIMIT 4",
+                    "SELECT direction, body FROM message WHERE retailer_id = %s ORDER BY timestamp DESC LIMIT 10",
                     (ret_id,),
                 )
                 hist = list(reversed([dict(r) for r in cur.fetchall()]))
-                parsed = parse_retailer_message(text, hist)
 
-                if parsed.intent == "agent_handover":
-                    agent = _route_to_agent(cur, ret_id, district, ctx.get("last_sku_id"))
-                    cur.execute("UPDATE retailer SET assigned_agent_id = %s WHERE id = %s", (agent["id"], ret_id))
-                    new_state = "AGENT_HANDOVER"
-                    reply = f"Aapko {agent['name']} se jod rahe hain. Wo jaldi reply karenge."
-
-                elif parsed.intent == "order_status":
-                    cur.execute(
-                        "SELECT order_id, status, total, created_at FROM orders WHERE retailer_id = %s ORDER BY created_at DESC LIMIT 3",
-                        (ret_id,),
-                    )
-                    ords = cur.fetchall()
-                    if not ords:
-                        reply = "Abhi koi order nahi hai. Product ka naam likh kar order karein."
-                    else:
-                        lines = ["Aapke recent orders:"]
-                        for o in ords:
-                            lines.append(f"#{o['order_id']} - Rs. {o['total']:,.0f} ({o['status']})")
-                        reply = "\n".join(lines)
-
-                elif parsed.intent == "browse_catalog" or (parsed.category and not parsed.product_query):
-                    if parsed.category:
-                        cur.execute(
-                            """
-                            SELECT p.id, p.name, pc.price FROM product p
-                            JOIN price_current pc ON pc.sku_id = p.id JOIN location l ON l.id = pc.location_id
-                            WHERE l.district = %s AND p.category = %s ORDER BY p.id
-                            """,
-                            (district, parsed.category),
-                        )
-                        rows = cur.fetchall()
-                        ctx["candidate_products"] = [r["id"] for r in rows]
-                        lines = [f"{parsed.category} ({district}):"]
-                        for idx, r in enumerate(rows, 1):
-                            lines.append(f"{idx}. {r['name']} - Rs. {r['price']:,.0f}")
-                        lines.append("Number bhejein rate/order ke liye.")
-                        reply = "\n".join(lines)
-                        new_state = "SELECT_PRODUCT"
-                    else:
-                        new_state = "SELECT_CATEGORY"
-                        reply = "Gramik Categories:\n1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure\nNumber bhejein ya product ka naam likhein."
-
-                elif parsed.intent in ("rate_query", "order") and parsed.product_query:
-                    matches = _search_products(cur, parsed.product_query, district)
-                    if not matches:
-                        reply = (
-                            f"'{parsed.product_query}' nahi mila. Kya aap categories dekhna chahte hain?\n"
-                            "1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition"
-                        )
-                        new_state = "SELECT_CATEGORY"
-                    elif len(matches) > 1 and parsed.intent == "rate_query" and parsed.product_query.lower() not in matches[0]["name"].lower():
-                        ctx["candidate_products"] = [m["id"] for m in matches]
-                        lines = ["Kaunsa pack chahiye?"]
-                        for idx, m in enumerate(matches, 1):
-                            lines.append(f"{idx}. {m['name']} - Rs. {m['price']:,.0f}")
-                        reply = "\n".join(lines)
-                        new_state = "SELECT_PRODUCT"
-                    else:
-                        prod = matches[0]
-                        ctx["last_sku_id"] = prod["id"]
-                        if parsed.intent == "order" and parsed.qty:
-                            pack_sz = float(prod["pack_size"])
-                            if parsed.unit in ("kg", "L"):
-                                packs = max(1, round(float(parsed.qty) / pack_sz))
-                            else:
-                                packs = max(1, int(round(float(parsed.qty))))
-                            total = packs * float(prod["price"])
-                            ctx["order_sku_id"] = prod["id"]
-                            ctx["order_sku_name"] = prod["name"]
-                            ctx["order_pack_size"] = pack_sz
-                            ctx["order_unit"] = prod["unit"]
-                            ctx["order_unit_price"] = float(prod["price"])
-                            ctx["order_qty"] = packs
-                            ctx["order_total"] = total
-                            new_state = "ORDER_CONFIRM"
-                            reply = (
-                                f"Cart: {prod['name']} x {packs} = Rs. {total:,.0f} "
-                                f"(Total: {packs * pack_sz:g}{prod['unit']}).\n"
-                                f"Rate 15 min ke liye locked hai.\n1. Confirm  2. Edit  3. Cancel"
-                            )
-                        else:
-                            new_state = "RATE_SHOWN"
-                            reply = _format_rate_reply(prod, lang)
-
-                elif parsed.intent == "greeting":
-                    ctx["unknown_streak"] = 0
-                    reply = (
-                        f"Namaste {ret['shop_name'] or 'ji'}! ({district})\n"
-                        "Product ka naam likhein (jaise 'DAP ka rate', 'gehun 40 kg chahiye') ya 'menu' bhejein."
-                    )
+                # First try full LangGraph Tool-Calling Agent with Postgres memory
+                lg_reply, lg_handover = run_langgraph_agent(
+                    retailer_id=ret_id,
+                    district=district,
+                    language=lang,
+                    shop_name=ret["shop_name"] or "Retailer",
+                    history=hist[:-1],  # exclude current inbound message (passed as user_text)
+                    user_text=text,
+                    ctx=ctx,
+                )
+                if lg_reply:
+                    reply = lg_reply
+                    if lg_handover:
+                        new_state = "AGENT_HANDOVER"
                 else:
-                    streak = int(ctx.get("unknown_streak", 0)) + 1
-                    ctx["unknown_streak"] = streak
-                    if streak >= 2:
-                        ctx["unknown_streak"] = 0
+                    parsed = parse_retailer_message(text, hist)
+
+                    if parsed.intent == "agent_handover":
                         agent = _route_to_agent(cur, ret_id, district, ctx.get("last_sku_id"))
                         cur.execute("UPDATE retailer SET assigned_agent_id = %s WHERE id = %s", (agent["id"], ret_id))
                         new_state = "AGENT_HANDOVER"
                         reply = f"Aapko {agent['name']} se jod rahe hain. Wo jaldi reply karenge."
-                    else:
-                        new_state = "SELECT_CATEGORY"
-                        reply = (
-                            "Samajh nahi aaya. Aap product ka naam likhein (e.g. 'DAP ka rate'), ya category chunein:\n"
-                            "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure"
+
+                    elif parsed.intent == "order_status":
+                        cur.execute(
+                            "SELECT order_id, status, total, created_at FROM orders WHERE retailer_id = %s ORDER BY created_at DESC LIMIT 3",
+                            (ret_id,),
                         )
+                        ords = cur.fetchall()
+                        if not ords:
+                            reply = "Abhi koi order nahi hai. Product ka naam likh kar order karein."
+                        else:
+                            lines = ["Aapke recent orders:"]
+                            for o in ords:
+                                lines.append(f"#{o['order_id']} - Rs. {o['total']:,.0f} ({o['status']})")
+                            reply = "\n".join(lines)
+
+                    elif parsed.intent == "browse_catalog" or (parsed.category and not parsed.product_query):
+                        if parsed.category:
+                            cur.execute(
+                                """
+                                SELECT p.id, p.name, pc.price FROM product p
+                                JOIN price_current pc ON pc.sku_id = p.id JOIN location l ON l.id = pc.location_id
+                                WHERE l.district = %s AND p.category = %s ORDER BY p.id
+                                """,
+                                (district, parsed.category),
+                            )
+                            rows = cur.fetchall()
+                            ctx["candidate_products"] = [r["id"] for r in rows]
+                            lines = [f"{parsed.category} ({district}):"]
+                            for idx, r in enumerate(rows, 1):
+                                lines.append(f"{idx}. {r['name']} - Rs. {r['price']:,.0f}")
+                            lines.append("Number bhejein rate/order ke liye.")
+                            reply = "\n".join(lines)
+                            new_state = "SELECT_PRODUCT"
+                        else:
+                            new_state = "SELECT_CATEGORY"
+                            reply = "Gramik Categories:\n1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure\nNumber bhejein ya product ka naam likhein."
+
+                    elif parsed.intent in ("rate_query", "order") and parsed.product_query:
+                        matches = _search_products(cur, parsed.product_query, district)
+                        if not matches:
+                            reply = (
+                                f"'{parsed.product_query}' nahi mila. Kya aap categories dekhna chahte hain?\n"
+                                "1. Seeds  2. Fertilisers  3. Crop Protection  4. Nutrition"
+                            )
+                            new_state = "SELECT_CATEGORY"
+                        elif len(matches) > 1 and parsed.intent == "rate_query" and parsed.product_query.lower() not in matches[0]["name"].lower():
+                            ctx["candidate_products"] = [m["id"] for m in matches]
+                            lines = ["Kaunsa pack chahiye?"]
+                            for idx, m in enumerate(matches, 1):
+                                lines.append(f"{idx}. {m['name']} - Rs. {m['price']:,.0f}")
+                            reply = "\n".join(lines)
+                            new_state = "SELECT_PRODUCT"
+                        else:
+                            prod = matches[0]
+                            ctx["last_sku_id"] = prod["id"]
+                            if parsed.intent == "order" and parsed.qty:
+                                pack_sz = float(prod["pack_size"])
+                                if parsed.unit in ("kg", "L"):
+                                    packs = max(1, round(float(parsed.qty) / pack_sz))
+                                else:
+                                    packs = max(1, int(round(float(parsed.qty))))
+                                total = packs * float(prod["price"])
+                                ctx["order_sku_id"] = prod["id"]
+                                ctx["order_sku_name"] = prod["name"]
+                                ctx["order_pack_size"] = pack_sz
+                                ctx["order_unit"] = prod["unit"]
+                                ctx["order_unit_price"] = float(prod["price"])
+                                ctx["order_qty"] = packs
+                                ctx["order_total"] = total
+                                new_state = "ORDER_CONFIRM"
+                                reply = (
+                                    f"Cart: {prod['name']} x {packs} = Rs. {total:,.0f} "
+                                    f"(Total: {packs * pack_sz:g}{prod['unit']}).\n"
+                                    f"Rate 15 min ke liye locked hai.\n1. Confirm  2. Edit  3. Cancel"
+                                )
+                            else:
+                                new_state = "RATE_SHOWN"
+                                reply = _format_rate_reply(prod, lang)
+
+                    elif parsed.intent == "greeting":
+                        ctx["unknown_streak"] = 0
+                        reply = (
+                            f"Namaste {ret['shop_name'] or 'ji'}! ({district})\n"
+                            "Product ka naam likhein (jaise 'DAP ka rate', 'gehun 40 kg chahiye') ya 'menu' bhejein."
+                        )
+                    else:
+                        streak = int(ctx.get("unknown_streak", 0)) + 1
+                        ctx["unknown_streak"] = streak
+                        if streak >= 2:
+                            ctx["unknown_streak"] = 0
+                            agent = _route_to_agent(cur, ret_id, district, ctx.get("last_sku_id"))
+                            cur.execute("UPDATE retailer SET assigned_agent_id = %s WHERE id = %s", (agent["id"], ret_id))
+                            new_state = "AGENT_HANDOVER"
+                            reply = f"Aapko {agent['name']} se jod rahe hain. Wo jaldi reply karenge."
+                        else:
+                            new_state = "SELECT_CATEGORY"
+                            reply = (
+                                "Samajh nahi aaya. Aap product ka naam likhein (e.g. 'DAP ka rate'), ya category chunein:\n"
+                                "1. Seeds (Beej)\n2. Fertilisers (Khad)\n3. Crop Protection (Dawai)\n4. Nutrition & Manure"
+                            )
 
             # Persist updated state & log outbound reply
             cur.execute(
