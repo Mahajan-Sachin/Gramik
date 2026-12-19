@@ -15,8 +15,9 @@ class Settings:
     test_whatsapp_to: str
     price_alert_threshold_pct: float
     cron_secret: str
-    nlu_model: str = "openai/gpt-oss-20b"
-    nlu_fast_model: str = "openai/gpt-oss-120b"
+    nlu_model: str = "qwen/qwen3.8-27b"
+    nlu_fast_model: str = "openai/gpt-oss-20b"
+    nlu_backup_model: str = "openai/gpt-oss-safeguard-20b"
     stt_model: str = "whisper-large-v3-turbo"
 
 

@@ -1,4 +1,6 @@
 import json
+import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, Optional, TypedDict
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -24,7 +26,7 @@ PIN_TO_DISTRICT = {"225": "Barabanki", "226": "Lucknow", "261": "Sitapur", "241"
 ALL_CATS = ["Seeds", "Fertilisers", "Crop Protection", "Nutrition"]
 
 
-def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
+def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any], include_onboarding: bool = True):
     @tool
     def save_retailer_profile(
         language: str = "",
@@ -320,7 +322,13 @@ def _build_tools(retailer_id: int, district: str, ctx: dict[str, Any]):
         ctx["handover_triggered"] = True
         return f"Handed over to human agent {ag['name']} (reason: {reason})."
 
-    return [save_retailer_profile, lookup_products_and_prices, manage_cart_and_order, get_my_orders_and_agents, handover_to_human_agent]
+    tools = [lookup_products_and_prices, manage_cart_and_order, get_my_orders_and_agents, handover_to_human_agent]
+    if include_onboarding:
+        tools.insert(0, save_retailer_profile)
+    return tools
+
+
+_COOLDOWN_UNTIL: dict[tuple[str, str], float] = {}
 
 
 def run_langgraph_agent(
@@ -341,7 +349,7 @@ def run_langgraph_agent(
     if not settings.groq_api_keys:
         return ("", False)
 
-    tools = _build_tools(retailer_id, district, ctx)
+    tools = _build_tools(retailer_id, district, ctx, include_onboarding=onboarding_pending)
     tool_node = ToolNode(tools)
 
     onboard_note = ""
@@ -356,15 +364,26 @@ ONBOARDING MODE (profile incomplete):
 - Once all 4 are saved and `save_retailer_profile` returns "Onboarding complete!", tell them `Registration complete (<district>)!` and invite them to check rates or browse categories.
 """
 
-    lang_hint = "English" if language == "en" else "the user's own language (use clean Roman Hinglish by default if user wrote in Hinglish/numbers, or match Punjabi/Haryanvi/Bhojpuri/Devanagari if user wrote in that script)"
+    is_en = language == "en"
+    lang_hint = (
+        "STRICTLY ENGLISH ONLY (do NOT use Hindi/Hinglish words like 'karein', 'batao', 'ke liye')"
+        if is_en
+        else "the user's own language (use clean Roman Hinglish by default if user wrote in Hinglish/numbers, or match Punjabi/Haryanvi/Bhojpuri/Devanagari if user wrote in that script)"
+    )
+    lock_tpl = "Rate locked for 15 min.\n1. Confirm  2. Edit  3. Cancel" if is_en else "Rate 15 min ke liye locked hai.\n1. Confirm  2. Edit  3. Cancel"
+    order_tpl = "Order #GRM-xxxx placed. Reply 'status' to track." if is_en else "Order #GRM-xxxx place ho gaya. Status ke liye 'status' likhein."
+    rate_opts = "1. Place order  2. More products  3. Talk to agent" if is_en else "1. Order karein  2. Aur products  3. Agent se baat karein"
+    handover_tpl = "Connecting you to <agent_name>. They will reply shortly." if is_en else "Aapko <agent_name> se jod rahe hain. Wo jaldi reply karenge."
+
     sys_prompt = f"""Gramik B2B Agri-Input WhatsApp bot for {shop_name or 'customer'} in {district or 'UP'}. Reply in {lang_hint}. Use message history for memory (name, categories, cart).
 {onboard_note}
 Rules:
 - Keep replies short (WhatsApp style, no markdown tables).
 - ALWAYS call lookup_products_and_prices before quoting any price/stock.
-- Use manage_cart_and_order for single/multi-item cart. NEVER assume qty=1 or auto-confirm in same turn as add; ask qty first, then show cart + `Rate 15 min ke liye locked hai.\n1. Confirm  2. Edit  3. Cancel`. On confirm, include `Order #GRM-xxxx place ho gaya. Status ke liye 'status' likhein.`
-- On single product rate, end with: `1. Order karein  2. Aur products  3. Agent se baat karein`.
-- On agent/order questions, call get_my_orders_and_agents. Only call handover_to_human_agent if user asks for human agent, then say `Aapko <agent_name> se jod rahe hain. Wo jaldi reply karenge.`"""
+- Use manage_cart_and_order for single/multi-item cart. NEVER assume qty=1 or auto-confirm in same turn as add; ask qty first, then show cart + `{lock_tpl}`. On confirm, include `{order_tpl}`.
+- On single product rate, end with: `{rate_opts}`.
+- If user replies `1` right after you showed a single product rate, do NOT repeat the rate: ask for quantity (`{"How many bags or kg would you like?" if is_en else "Kitne bag ya kg chahiye?"}`).
+- On agent/order questions, call get_my_orders_and_agents. Only call handover_to_human_agent if user asks for human agent, then say `{handover_tpl}`."""
 
     lc_messages: list[BaseMessage] = [SystemMessage(content=sys_prompt)]
     for h in history[-6:]:
@@ -374,14 +393,17 @@ Rules:
             lc_messages.append(AIMessage(content=h["body"]))
     lc_messages.append(HumanMessage(content=user_text))
 
+    now = time.monotonic()
     for api_key in settings.groq_api_keys[:1]:
-        for model_name in (settings.nlu_model, settings.nlu_fast_model):
+        for model_name in (settings.nlu_model, settings.nlu_fast_model, "openai/gpt-oss-120b"):
+            if _COOLDOWN_UNTIL.get((api_key[-6:], model_name), 0) > now:
+                continue
             try:
                 llm = ChatGroq(
                     api_key=api_key,
                     model=model_name,
                     temperature=0.2,
-                    timeout=12,
+                    timeout=15,
                     max_retries=0,
                 ).bind_tools(tools)
 
@@ -416,10 +438,14 @@ Rules:
                 )
                 final_msg = result["messages"][-1]
                 reply = (final_msg.content or "").strip()
+                reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).strip()
                 reply = reply.replace("\u202f", "").replace("\u2003", "  ").replace("\u00a0", " ")
                 if reply:
                     return (reply, bool(ctx.pop("handover_triggered", False)))
             except Exception as exc:
+                msg = str(exc)
+                if "rate_limit_exceeded" in msg or "429" in msg:
+                    _COOLDOWN_UNTIL[(api_key[-6:], model_name)] = time.monotonic() + 120
                 print(f"[LG_ERR] {model_name}: {type(exc).__name__}: {exc}")
                 continue
 

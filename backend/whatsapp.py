@@ -6,7 +6,7 @@ import httpx
 from backend.agent_graph import run_langgraph_agent
 from backend.config import get_settings
 from backend.db import get_conn
-from backend.nlu import parse_retailer_message, transcribe_voice_note
+from backend.nlu import _fallback_parse, parse_retailer_message, transcribe_voice_note
 
 PIN_TO_DISTRICT = {
     "225": "Barabanki",
@@ -400,6 +400,9 @@ def handle_inbound_whatsapp(
 
             # 7. ONBOARDING / IDLE -> Full LangGraph Agent with PostgreSQL memory
             if not reply and new_state in ("ONBOARDING", "IDLE"):
+                if new_state == "ONBOARDING" and (text.strip() == "2" or "english" in text.lower()):
+                    lang = "en"
+                    cur.execute("UPDATE retailer SET language = 'en' WHERE id = %s", (ret_id,))
                 cur.execute(
                     "SELECT direction, body FROM message WHERE retailer_id = %s ORDER BY timestamp DESC LIMIT 7",
                     (ret_id,),
@@ -422,18 +425,50 @@ def handle_inbound_whatsapp(
                     # Re-read state in case save_retailer_profile or handover updated it in DB
                     cur.execute("SELECT state FROM retailer WHERE id = %s", (ret_id,))
                     db_state = cur.fetchone()["state"]
+                    t_low = text.lower()
+                    explicit_handover = "agent" in t_low and any(
+                        k in t_low for k in ("baat", "talk", "connect", "jod", "speak", "call", "se ")
+                    )
                     if lg_handover or db_state == "AGENT_HANDOVER":
                         new_state = "AGENT_HANDOVER"
-                    elif db_state == "IDLE":
-                        new_state = "IDLE"
-                else:
-                    parsed = parse_retailer_message(text, hist)
-
-                    if parsed.intent == "agent_handover":
+                    elif explicit_handover:
                         agent = _route_to_agent(cur, ret_id, district, ctx.get("last_sku_id"))
                         cur.execute("UPDATE retailer SET assigned_agent_id = %s WHERE id = %s", (agent["id"], ret_id))
                         new_state = "AGENT_HANDOVER"
-                        reply = f"Aapko {agent['name']} se jod rahe hain. Wo jaldi reply karenge."
+                        if agent["name"].lower() not in reply.lower():
+                            reply = (
+                                f"Connecting you to {agent['name']}. They will reply shortly."
+                                if lang == "en"
+                                else f"Aapko {agent['name']} se jod rahe hain. Wo jaldi reply karenge."
+                            )
+                    elif db_state == "IDLE":
+                        new_state = "IDLE"
+                elif new_state == "ONBOARDING" and (text.strip() in ("1", "2") or "english" in text.lower() or "hindi" in text.lower()):
+                    reply = (
+                        "Please send your shop name (or your own name if you are a farmer)."
+                        if lang == "en"
+                        else "Apni dukaan ka naam bhejein (ya kisan hain toh apna naam likhein)."
+                    )
+                elif new_state == "ONBOARDING" and not ret["shop_name"]:
+                    cur.execute("UPDATE retailer SET shop_name = %s WHERE id = %s", (text.strip()[:120], ret_id))
+                    reply = (
+                        "Please send your 6-digit UP Pin code (e.g. 225001 Barabanki, 226001 Lucknow, 261001 Sitapur, 241001 Hardoi)."
+                        if lang == "en"
+                        else "Apna 6-digit UP Pin code bhejein (jaise 225001 Barabanki, 226001 Lucknow, 261001 Sitapur, 241001 Hardoi)."
+                    )
+                else:
+                    parsed = parse_retailer_message(text, hist)
+                    fb = _fallback_parse(text)
+
+                    if parsed.intent == "agent_handover" or fb.intent == "agent_handover":
+                        agent = _route_to_agent(cur, ret_id, district, ctx.get("last_sku_id"))
+                        cur.execute("UPDATE retailer SET assigned_agent_id = %s WHERE id = %s", (agent["id"], ret_id))
+                        new_state = "AGENT_HANDOVER"
+                        reply = (
+                            f"Connecting you to {agent['name']}. They will reply shortly."
+                            if lang == "en"
+                            else f"Aapko {agent['name']} se jod rahe hain. Wo jaldi reply karenge."
+                        )
 
                     elif parsed.intent == "order_status":
                         cur.execute(
